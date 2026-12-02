@@ -109,6 +109,8 @@
   }
 
   NSMutableDictionary *attrs = [_textView.typingAttributes mutableCopy];
+  // Budops fork: text typed after a block image must not carry its attachment.
+  [attrs removeObjectForKey:NSAttachmentAttributeName];
   attrs[NSFontAttributeName] = font;
   RCTUIColor *headingColor = headingLevel >= 1 ? [_formatterStyle headingColorForLevel:headingLevel] : nil;
   attrs[NSForegroundColorAttributeName] = headingColor ?: _formatterStyle.baseTextColor;
@@ -142,6 +144,7 @@
   }
 
   NSMutableDictionary *attrs = [_textView.typingAttributes mutableCopy];
+  [attrs removeObjectForKey:NSAttachmentAttributeName];
   attrs[NSFontAttributeName] = [_formatterStyle fontForTraits:traits];
   _textView.typingAttributes = attrs;
 }

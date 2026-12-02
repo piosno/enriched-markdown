@@ -50,6 +50,8 @@ typedef struct {
 - (void)undo;
 - (void)redo;
 - (BOOL)handleBackspaceAtDocumentStart;
+/// Budops fork: Backspace next to (or on) a block image; YES when it took the key.
+- (BOOL)handleImageBackspace;
 - (void)showLinkPrompt;
 
 - (NSArray<NSString *> *)contextMenuItemTexts;

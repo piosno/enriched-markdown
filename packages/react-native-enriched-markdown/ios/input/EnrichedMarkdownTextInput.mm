@@ -10,6 +10,8 @@
 #import "ENRMEditSession.h"
 #import "ENRMFormattingRange.h"
 #import "ENRMFormattingStore.h"
+#import "ENRMImageCoordinator.h"
+#import "ENRMImageEdits.h"
 #import "ENRMInputEventEmitter.h"
 #import "ENRMInputFormatter.h"
 #import "ENRMInputLayoutManager.h"
@@ -24,6 +26,7 @@
 #import "ENRMMentionCoordinator.h"
 #import "ENRMStyleHandler.h"
 #import "ENRMStyleMergingConfig.h"
+#import "ENRMTextHitTest.h"
 #import "ENRMUIKit.h"
 #import "ENRMViewFreeMeasurement.h"
 #import "EnrichedMarkdownTextInput+Internal.h"
@@ -65,9 +68,127 @@ using namespace facebook::react;
 - (void)applyFormattingScopedFromParagraphAtLocation:(NSUInteger)editLocation;
 - (void)toggleInlineStyle:(ENRMInputStyleType)styleType;
 - (void)resetBaseTypingAttributes;
+- (void)handleImageTapAtPoint:(CGPoint)point;
+- (NSUInteger)imageLocationAtPoint:(CGPoint)point;
 @end
 
 static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
+
+#if !TARGET_OS_OSX
+// Budops fork: a tap on a block image selects it and reports it. A recognizer
+// of its own next to UITextView's, with its own delegate so the component
+// view's gesture handling stays untouched; it only takes touches that land on
+// an image.
+@interface ENRMImageTapHandler : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) EnrichedMarkdownTextInput *input;
+@property (nonatomic, strong) UITapGestureRecognizer *recognizer;
+@end
+
+@implementation ENRMImageTapHandler
+
+- (instancetype)initWithInput:(EnrichedMarkdownTextInput *)input textView:(UITextView *)textView
+{
+  if (self = [super init]) {
+    _input = input;
+    _recognizer = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)];
+    _recognizer.delegate = self;
+    _recognizer.cancelsTouchesInView = NO;
+    _recognizer.delaysTouchesEnded = NO;
+    [textView addGestureRecognizer:_recognizer];
+  }
+  return self;
+}
+
+- (void)handleTap:(UITapGestureRecognizer *)recognizer
+{
+  if (recognizer.state == UIGestureRecognizerStateEnded) {
+    [_input handleImageTapAtPoint:[recognizer locationInView:recognizer.view]];
+  }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch
+{
+  return [_input imageLocationAtPoint:[touch locationInView:gestureRecognizer.view]] != NSNotFound;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
+{
+  return YES;
+}
+
+@end
+#endif
+
+// Budops fork: block images. The `imageSources` prop as the coordinator takes it.
+template <typename T>
+static NSDictionary<NSString *, ENRMInputImageSource *> *ENRMInputImageSourcesFromProps(const std::vector<T> &sources)
+{
+  NSMutableDictionary<NSString *, ENRMInputImageSource *> *result =
+      [NSMutableDictionary dictionaryWithCapacity:sources.size()];
+  for (const auto &entry : sources) {
+    NSString *url = [[NSString alloc] initWithUTF8String:entry.url.c_str()];
+    if (url == nil) {
+      continue;
+    }
+    ENRMInputImageSource *source = [[ENRMInputImageSource alloc] init];
+    source.uri = [[NSString alloc] initWithUTF8String:entry.uri.c_str()] ?: @"";
+    source.label = [[NSString alloc] initWithUTF8String:entry.label.c_str()] ?: @"";
+    source.aspectRatio = entry.aspectRatio;
+    result[url] = source;
+  }
+  return result;
+}
+
+template <typename T>
+static bool ENRMInputImageSourcesChanged(const std::vector<T> &oldSources, const std::vector<T> &newSources)
+{
+  if (oldSources.size() != newSources.size()) {
+    return true;
+  }
+  for (size_t index = 0; index < newSources.size(); index++) {
+    const auto &a = oldSources[index];
+    const auto &b = newSources[index];
+    if (a.url != b.url || a.uri != b.uri || a.label != b.label || a.aspectRatio != b.aspectRatio) {
+      return true;
+    }
+  }
+  return false;
+}
+
+template <typename S> static bool ENRMInputImageStyleChanged(const S &a, const S &b)
+{
+  return a.maxHeight != b.maxHeight || a.borderRadius != b.borderRadius || a.captionFontSize != b.captionFontSize ||
+         a.placeholderColor != b.placeholderColor || a.labelColor != b.labelColor || a.captionColor != b.captionColor ||
+         a.selectedBorderColor != b.selectedBorderColor;
+}
+
+template <typename S> static ENRMInputImageStyle *ENRMInputImageStyleFromProps(const S &props)
+{
+  ENRMInputImageStyle *style = [ENRMInputImageStyle defaultStyle];
+  if (props.maxHeight > 0) {
+    style.maxHeight = props.maxHeight;
+  }
+  if (props.borderRadius >= 0) {
+    style.borderRadius = props.borderRadius;
+  }
+  if (props.captionFontSize > 0) {
+    style.captionFontSize = props.captionFontSize;
+  }
+  if (isColorMeaningful(props.placeholderColor)) {
+    style.placeholderColor = RCTUIColorFromSharedColor(props.placeholderColor);
+  }
+  if (isColorMeaningful(props.labelColor)) {
+    style.labelColor = RCTUIColorFromSharedColor(props.labelColor);
+  }
+  if (isColorMeaningful(props.captionColor)) {
+    style.captionColor = RCTUIColorFromSharedColor(props.captionColor);
+  }
+  if (isColorMeaningful(props.selectedBorderColor)) {
+    style.selectedBorderColor = RCTUIColorFromSharedColor(props.selectedBorderColor);
+  }
+  return style;
+}
 
 @implementation EnrichedMarkdownTextInput {
   ENRMPlatformTextView *_textView;
@@ -118,6 +239,20 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   ENRMMentionCoordinator *_mentionCoordinator;
   ENRMLinkCoordinator *_linkCoordinator;
   ENRMClipboardCoordinator *_clipboardCoordinator;
+
+  // Budops fork: block images.
+  ENRMImageCoordinator *_imageCoordinator;
+#if !TARGET_OS_OSX
+  ENRMImageTapHandler *_imageTapHandler;
+#endif
+  // An image rule is applying its own edit (the replace path must not apply
+  // the rules again, nor UIKit's delegate callbacks run them).
+  BOOL _applyingImageEdit;
+  BOOL _reconcilingImages;
+  // Images whose characters edits removed (copies, at their location before
+  // the edit), newest last: the system undo puts a character back without its
+  // url and alt, which come from here.
+  NSMutableArray<ENRMBlockRange *> *_removedImages;
 
   ENRMMarkdownShortcutsConfig _markdownShortcutsConfig;
   ENRMWritingDirectionMode _writingDirectionMode;
@@ -198,8 +333,32 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
                                                                            blockStore:_blockStore
                                                                transientRangeProvider:_detectorPipeline
                                                                             formatter:_formatter];
+    [self setupImages];
   }
   return self;
+}
+
+/// Budops fork: block images - the attachments' coordinator and the tap on an image.
+- (void)setupImages
+{
+  _imageCoordinator = [[ENRMImageCoordinator alloc] initWithTextView:_textView];
+  __weak EnrichedMarkdownTextInput *weakSelf = self;
+  _imageCoordinator.onLayoutChange = ^{ [weakSelf imageLayoutDidChange]; };
+  _imageCoordinator.onImageError = ^(NSString *url) { [weakSelf emitImageError:url]; };
+#if !TARGET_OS_OSX
+  _imageTapHandler = [[ENRMImageTapHandler alloc] initWithInput:self textView:_textView];
+#endif
+}
+
+- (void)imageLayoutDidChange
+{
+  [self requestHeightUpdate];
+  [self scheduleRelayoutIfNeeded];
+}
+
+- (void)emitImageError:(NSString *)url
+{
+  [_inputEventEmitter emitOnImageError:url];
 }
 
 - (void)setupDetectorPipeline
@@ -296,7 +455,8 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 {
   NSString *text = ENRMGetPlainText(_textView);
   if (text.length > 0) {
-    return text;
+    // Budops fork: a block image reads as its caption (or its status).
+    return [_imageCoordinator spokenText:text];
   }
   if (_placeholderLabel.text.length > 0) {
     return _placeholderLabel.text;
@@ -534,6 +694,25 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 
   BOOL styleChanged = applyInputStyleProps(_formatterStyle, newViewProps, oldViewProps);
 
+  // Budops fork: what block images show and how they are drawn. Only the
+  // attachments a change concerns are redrawn; the text and caret stay.
+  if (ENRMInputImageStyleChanged(oldViewProps.imageStyle, newViewProps.imageStyle)) {
+    [_imageCoordinator setStyle:ENRMInputImageStyleFromProps(newViewProps.imageStyle)];
+  }
+  if (newViewProps.hiddenImageCaptions != oldViewProps.hiddenImageCaptions) {
+    NSMutableSet<NSString *> *hidden = [NSMutableSet set];
+    for (const auto &caption : newViewProps.hiddenImageCaptions) {
+      NSString *value = [[NSString alloc] initWithUTF8String:caption.c_str()];
+      if (value != nil) {
+        [hidden addObject:value];
+      }
+    }
+    [_imageCoordinator setHiddenCaptions:hidden];
+  }
+  if (ENRMInputImageSourcesChanged(oldViewProps.imageSources, newViewProps.imageSources)) {
+    [_imageCoordinator setSources:ENRMInputImageSourcesFromProps(newViewProps.imageSources)];
+  }
+
   BOOL writingDirectionChanged = NO;
   if (newViewProps.writingDirection != oldViewProps.writingDirection) {
     NSString *value = [[NSString alloc] initWithUTF8String:newViewProps.writingDirection.c_str()];
@@ -599,6 +778,10 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 - (void)didMoveToWindow
 {
   [super didMoveToWindow];
+
+  // Budops fork: pictures load only in a window - never in the view the
+  // shadow node measures with.
+  _imageCoordinator.loadingEnabled = self.window != nil;
 
   if (self.window) {
     // Don't override the contentView frame set by RCTViewComponentView.
@@ -746,6 +929,37 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
           formattingRanges:(NSArray<ENRMFormattingRange *> *)ranges
                blockRanges:(NSArray<ENRMBlockRange *> *)blockRanges
 {
+  [self replaceTextInRange:selection withText:text formattingRanges:ranges blockRanges:blockRanges imageRules:YES];
+}
+
+/// Budops fork: `imageRules` rewrites the edit for the block images around it
+/// (ENRMAdjustEditAroundImages): a deleted image takes its line along, text
+/// next to an image goes to a line of its own. Paths that place images
+/// themselves (insertImage, paste) pass NO.
+- (void)replaceTextInRange:(NSRange)requestedSelection
+                  withText:(NSString *)requestedText
+          formattingRanges:(NSArray<ENRMFormattingRange *> *)ranges
+               blockRanges:(NSArray<ENRMBlockRange *> *)blockRanges
+                imageRules:(BOOL)imageRules
+{
+  NSRange selection = requestedSelection;
+  NSString *text = requestedText;
+  NSUInteger shift = 0;
+  NSUInteger caret = NSNotFound;
+  if (imageRules && [_blockStore containsImages]) {
+    ENRMImageAdjustedEdit *adjusted =
+        ENRMAdjustEditAroundImages(ENRMGetPlainText(_textView), requestedSelection, requestedText, [self imageTester]);
+    if (adjusted.changed) {
+      selection = adjusted.range;
+      text = adjusted.text;
+      caret = adjusted.caret;
+      // A line break put in front of the inserted text moves its ranges along.
+      if (requestedText.length > 0 && ![requestedText hasPrefix:@"\n"] && [text hasPrefix:@"\n"]) {
+        shift = 1;
+      }
+    }
+  }
+
   NSUInteger editLocation = selection.location;
 
   [_editSession enterPhase:ENRMEditPhaseFormatting];
@@ -757,15 +971,19 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
                                              insertedLength:text.length];
 
   for (ENRMFormattingRange *range in ranges) {
-    NSRange shifted = NSMakeRange(range.range.location + editLocation, range.range.length);
+    NSRange shifted = NSMakeRange(range.range.location + editLocation + shift, range.range.length);
     [_formattingStore addRange:[ENRMFormattingRange rangeWithType:range.type range:shifted url:range.url]];
   }
 
   for (ENRMBlockRange *block in blockRanges) {
-    NSRange shifted = NSMakeRange(block.range.location + editLocation, block.range.length);
-    [_blockStore setBlockType:block.type level:block.level forParagraphRange:shifted inText:plainText];
+    // Budops fork: a copy keeps a block image's url and alt.
+    ENRMBlockRange *shifted = [block copyShiftedBy:(NSInteger)(editLocation + shift)];
+    [_blockStore setBlockFromPrototype:shifted forParagraphRange:shifted.range inText:plainText];
   }
 
+  if (caret != NSNotFound) {
+    _textView.selectedRange = NSMakeRange(MIN(caret, plainText.length), 0);
+  }
   _lastTextLength = plainText.length;
   _lastSelectedRange = _textView.selectedRange;
 
@@ -773,6 +991,8 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 
   [_detectorPipeline processTextChange:plainText modificationRange:NSMakeRange(editLocation, text.length)];
 
+  [self reconcileImageCharacters];
+  [self updateSelectedImage];
   [self updatePlaceholderVisibility];
   [_inputEventEmitter emitOnChangeText];
   [_inputEventEmitter emitOnChangeSelection];
@@ -814,17 +1034,39 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   ENRMInputParser *parser = [[ENRMInputParser alloc] init];
   ENRMParseResult *parsed = [parser parseToPlainTextAndRanges:core];
 
-  if (lead == 0 && trail == 0) {
-    [self replaceTextInRange:_textView.selectedRange
-                    withText:parsed.plainText
-            formattingRanges:parsed.formattingRanges
-                 blockRanges:parsed.blockRanges];
-    return;
+  NSRange selection = _textView.selectedRange;
+  NSString *text = ENRMGetPlainText(_textView);
+  if (parsed.plainText.length > 0) {
+    // Budops fork: pasted text keeps block images - the pasted ones and those
+    // next to the selection - on lines of their own (padImagesForInsertion on
+    // the web).
+    NSUInteger start = MIN(selection.location, text.length);
+    NSUInteger end = MIN(NSMaxRange(selection), text.length);
+    BOOL atLineStart = lead > 0 || start == 0 || [text characterAtIndex:start - 1] == '\n';
+    BOOL atLineEnd = trail > 0 || end == text.length || [text characterAtIndex:end] == '\n';
+    BOOL imageFirst = NO;
+    BOOL imageLast = NO;
+    for (ENRMBlockRange *block in parsed.blockRanges) {
+      imageFirst = imageFirst || (block.isImage && block.range.location == 0);
+      imageLast = imageLast || (block.isImage && block.range.location == parsed.plainText.length - 1);
+    }
+    ENRMIsImageAt isImageAt = [self imageTester];
+    if ((imageFirst && !atLineStart) ||
+        (lead == 0 && start > 0 && isImageAt(start - 1) && [parsed.plainText characterAtIndex:0] != '\n')) {
+      lead++;
+    }
+    if ((imageLast && !atLineEnd) || (trail == 0 && end < text.length && isImageAt(end) &&
+                                      [parsed.plainText characterAtIndex:parsed.plainText.length - 1] != '\n')) {
+      trail++;
+    }
   }
 
   NSString *prefix = [@"" stringByPaddingToLength:lead withString:@"\n" startingAtIndex:0];
   NSString *suffix = [@"" stringByPaddingToLength:trail withString:@"\n" startingAtIndex:0];
   NSString *plainText = [NSString stringWithFormat:@"%@%@%@", prefix, parsed.plainText, suffix];
+  if (plainText.length == 0 && selection.length == 0) {
+    return;
+  }
 
   NSMutableArray<ENRMFormattingRange *> *formattingRanges =
       [NSMutableArray arrayWithCapacity:parsed.formattingRanges.count];
@@ -834,13 +1076,14 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   }
   NSMutableArray<ENRMBlockRange *> *blockRanges = [NSMutableArray arrayWithCapacity:parsed.blockRanges.count];
   for (ENRMBlockRange *block in parsed.blockRanges) {
-    NSRange shifted = NSMakeRange(block.range.location + lead, block.range.length);
-    [blockRanges addObject:[ENRMBlockRange rangeWithType:block.type range:shifted level:block.level]];
+    // Budops fork: a copy keeps a block image's url and alt.
+    [blockRanges addObject:[block copyShiftedBy:(NSInteger)lead]];
   }
-  [self replaceTextInRange:_textView.selectedRange
+  [self replaceTextInRange:selection
                   withText:plainText
           formattingRanges:formattingRanges
-               blockRanges:blockRanges];
+               blockRanges:blockRanges
+                imageRules:NO];
 }
 
 #pragma mark - Formatting
@@ -917,6 +1160,8 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
                               style:_formatterStyle
                       scopedToRange:scope];
   [_formatter applyBlockRanges:_blockStore.allRanges toTextView:_textView style:_formatterStyle scopedToRange:scope];
+  // Budops fork: each block image's character carries its picture.
+  [_imageCoordinator syncAttachmentsWithBlocks:_blockStore.allRanges inScope:scope];
   [_detectorPipeline refreshAllStyling];
   [self applyWritingDirection];
 
@@ -1359,9 +1604,63 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
                               deletedLength:(NSUInteger)deletedLength
                              insertedLength:(NSUInteger)insertedLength
 {
-  return [_editPipeline adjustStoresForEditAtLocation:editLocation
-                                        deletedLength:deletedLength
-                                       insertedLength:insertedLength];
+  NSArray<ENRMBlockRange *> *images = [self imageBlocksBeforeEdit];
+  NSString *plainText = [_editPipeline adjustStoresForEditAtLocation:editLocation
+                                                       deletedLength:deletedLength
+                                                      insertedLength:insertedLength];
+  [self rememberImagesRemovedSince:images];
+  return plainText;
+}
+
+/// Budops fork: the image blocks before an edit, to tell which ones it removed.
+- (NSArray<ENRMBlockRange *> *)imageBlocksBeforeEdit
+{
+  if (![_blockStore containsImages]) {
+    return @[];
+  }
+  NSMutableArray<ENRMBlockRange *> *images = [NSMutableArray array];
+  for (ENRMBlockRange *block in _blockStore.allRanges) {
+    if (block.isImage) {
+      // The block itself (the store moves it in place) and its payload where it stood.
+      [images addObject:block];
+      [images addObject:[block copy]];
+    }
+  }
+  return images;
+}
+
+- (void)rememberImagesRemovedSince:(NSArray<ENRMBlockRange *> *)images
+{
+  if (images.count == 0) {
+    return;
+  }
+  NSSet<ENRMBlockRange *> *alive = [NSSet setWithArray:_blockStore.allRanges];
+  for (NSUInteger index = 0; index + 1 < images.count; index += 2) {
+    if (![alive containsObject:images[index]]) {
+      if (_removedImages == nil) {
+        _removedImages = [NSMutableArray array];
+      }
+      [_removedImages addObject:images[index + 1]];
+    }
+  }
+  static const NSUInteger kENRMRemovedImagesLimit = 100;
+  if (_removedImages.count > kENRMRemovedImagesLimit) {
+    [_removedImages removeObjectsInRange:NSMakeRange(0, _removedImages.count - kENRMRemovedImagesLimit)];
+  }
+}
+
+/// The url and alt of the image an edit removed from `location` most recently,
+/// taken off the list; nil when none.
+- (nullable ENRMBlockRange *)takeRemovedImageAtLocation:(NSUInteger)location
+{
+  for (NSInteger index = (NSInteger)_removedImages.count - 1; index >= 0; index--) {
+    ENRMBlockRange *image = _removedImages[(NSUInteger)index];
+    if (image.range.location == location) {
+      [_removedImages removeObjectAtIndex:(NSUInteger)index];
+      return image;
+    }
+  }
+  return nil;
 }
 
 - (void)setLink:(NSString *)url
@@ -1384,14 +1683,346 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   [self replaceSelectedTextWith:displayText formattingRanges:@[ range ]];
 }
 
-// Budops fork: block images. The iOS input draws none yet (`inputImagesSupported` is false), so the command, which JS
-// never sends here, does nothing.
-- (void)insertImage:(NSString *)url alt:(NSString *)alt
+#pragma mark - Block images (Budops fork)
+
+/// Whether `position` holds a block image's character.
+- (BOOL)isImageAt:(NSUInteger)position
 {
+  NSString *text = _textView.textStorage.string;
+  return position < text.length && [text characterAtIndex:position] == kENRMImageCharacter &&
+         [_blockStore imageBlockAtLocation:position] != nil;
 }
 
+- (ENRMIsImageAt)imageTester
+{
+  NSString *text = [_textView.textStorage.string copy];
+  ENRMBlockStore *blockStore = _blockStore;
+  return ^BOOL(NSUInteger position) {
+    return position < text.length && [text characterAtIndex:position] == kENRMImageCharacter &&
+           [blockStore imageBlockAtLocation:position] != nil;
+  };
+}
+
+/// The block image the selection is exactly on, or nil.
+- (nullable ENRMBlockRange *)selectedImageBlock
+{
+  NSRange selection = _textView.selectedRange;
+  if (selection.length != 1 || ![self isImageAt:selection.location]) {
+    return nil;
+  }
+  return [_blockStore imageBlockAtLocation:selection.location];
+}
+
+/// Outlines the selected image (if any).
+- (void)updateSelectedImage
+{
+  ENRMBlockRange *selected = [self selectedImageBlock];
+  [_imageCoordinator setSelectedImageLocation:selected != nil ? selected.range.location : NSNotFound];
+}
+
+- (void)selectImageAt:(NSUInteger)location
+{
+  _textView.selectedRange = NSMakeRange(location, 1);
+  _lastSelectedRange = _textView.selectedRange;
+  [self updateSelectedImage];
+  [_typingController resetForSelectionChange];
+  [_inputEventEmitter emitOnChangeSelection];
+  [_inputEventEmitter emitOnChangeState];
+  [_inputEventEmitter emitCaretRectChangeIfNeeded];
+}
+
+- (void)pressImageAt:(NSUInteger)location
+{
+  ENRMBlockRange *image = [_blockStore imageBlockAtLocation:location];
+  if (image == nil) {
+    return;
+  }
+  [_inputEventEmitter emitOnImagePressWithURL:image.imageURL alt:image.imageAlt ?: @"" start:location];
+}
+
+/// Puts a block image at the selection, on its own line, splitting the line;
+/// the caret goes to the start of the line under it. Over exactly one selected
+/// image it replaces that image's url and alt (a new caption) and keeps it
+/// selected.
+- (void)insertImage:(NSString *)url alt:(NSString *)alt
+{
+#if !TARGET_OS_OSX
+  // A composition in progress would be committed over the image's line.
+  [_textView unmarkText];
+#endif
+  NSString *text = ENRMGetPlainText(_textView);
+  ENRMBlockRange *selected = [self selectedImageBlock];
+  if (selected != nil) {
+    NSUInteger location = selected.range.location;
+    [_blockStore setBlockFromPrototype:[ENRMBlockRange imageRangeAtLocation:location url:url alt:alt ?: @""]
+                     forParagraphRange:NSMakeRange(location, 0)
+                                inText:text];
+    [self applyFormattingScopedToEditAtLocation:location insertedLength:1];
+    _textView.selectedRange = NSMakeRange(location, 1);
+    _lastSelectedRange = _textView.selectedRange;
+    [self updateSelectedImage];
+    [_inputEventEmitter emitFormattingChanged];
+    [self requestHeightUpdate];
+    [self scheduleRelayoutIfNeeded];
+    return;
+  }
+
+  NSRange selection = _textView.selectedRange;
+  ENRMImageInsertion insertion = ENRMImageInsertionForRange(text, selection);
+  ENRMBlockRange *image = [ENRMBlockRange imageRangeAtLocation:insertion.imageOffset url:url alt:alt ?: @""];
+  [self replaceTextInRange:selection
+                  withText:ENRMImageInsertionText(insertion)
+          formattingRanges:@[]
+               blockRanges:@[ image ]
+                imageRules:NO];
+  NSUInteger caret = MIN(selection.location + insertion.caretOffset, ENRMGetPlainText(_textView).length);
+  _textView.selectedRange = NSMakeRange(caret, 0);
+  _lastSelectedRange = _textView.selectedRange;
+  [self updateSelectedImage];
+  [_typingController syncWithCursorBlock];
+  [_inputEventEmitter emitOnChangeSelection];
+  [_inputEventEmitter emitOnChangeState];
+}
+
+/// Deletes the selected image with its line (as a second Backspace does);
+/// without a selected image it does nothing.
 - (void)removeImage
 {
+  ENRMBlockRange *selected = [self selectedImageBlock];
+  if (selected == nil) {
+    return;
+  }
+  [self replaceTextInRange:selected.range withText:@"" formattingRanges:@[] blockRanges:@[] imageRules:YES];
+}
+
+/// Applies a Backspace or Delete decision next to an image; YES when it took
+/// the key.
+- (BOOL)runImageKeyAction:(ENRMImageKeyAction)action
+{
+  switch (action.kind) {
+    case ENRMImageKeyActionNone:
+      return NO;
+    case ENRMImageKeyActionSelect:
+      [self selectImageAt:action.start];
+      return YES;
+    case ENRMImageKeyActionMove:
+      _textView.selectedRange = NSMakeRange(action.start, 0);
+      _lastSelectedRange = _textView.selectedRange;
+      [self updateSelectedImage];
+      [_inputEventEmitter emitOnChangeSelection];
+      [_inputEventEmitter emitOnChangeState];
+      return YES;
+    case ENRMImageKeyActionDelete:
+      [self replaceTextInRange:NSMakeRange(action.start, action.end - action.start)
+                      withText:@""
+              formattingRanges:@[]
+                   blockRanges:@[]
+                    imageRules:NO];
+      return YES;
+  }
+  return NO;
+}
+
+/// The edit rules for a keyboard edit (shouldChangeTextInRange): Backspace and
+/// Delete next to an image select it first, a deleted image takes its line
+/// along, text typed next to an image goes to a line of its own and a raw
+/// U+FFFC is never typed. Returns YES when it handled the edit itself (UIKit's
+/// edit is then rejected). A composition is left as the IME writes it.
+- (BOOL)handleImageEditForReplacementRange:(NSRange)range replacementText:(NSString *)text
+{
+  // The system undo and redo put back what was there, images included (their
+  // characters get their blocks back in reconcileImageCharacters).
+  NSUndoManager *undoManager = _textView.undoManager;
+  if (_applyingImageEdit || _editSession.isComposing || undoManager.isUndoing || undoManager.isRedoing) {
+    return NO;
+  }
+  BOOL typedImageCharacter = [text rangeOfString:@"\uFFFC"].location != NSNotFound;
+  if (!typedImageCharacter && ![_blockStore containsImages]) {
+    return NO;
+  }
+  NSString *typed = typedImageCharacter ? [text stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""] : text;
+  NSString *plainText = ENRMGetPlainText(_textView);
+  NSRange selection = _textView.selectedRange;
+  ENRMIsImageAt isImageAt = [self imageTester];
+
+  if (text.length == 0 && selection.length == 0 && range.length > 0) {
+    ENRMImageKeyAction action = {.kind = ENRMImageKeyActionNone};
+    if (NSMaxRange(range) == selection.location) {
+      action = ENRMBackspaceAtImage(plainText, selection.location, isImageAt);
+    } else if (range.location == selection.location) {
+      action = ENRMDeleteForwardAtImage(plainText, selection.location, isImageAt);
+    }
+    if ([self runImageKeyAction:action]) {
+      return YES;
+    }
+  }
+
+  // Return on a selected image reports it instead of replacing it (as on the web).
+  if ([typed isEqualToString:@"\n"] && NSEqualRanges(range, selection) && [self selectedImageBlock] != nil) {
+    [self pressImageAt:selection.location];
+    return YES;
+  }
+
+  ENRMImageAdjustedEdit *adjusted = ENRMAdjustEditAroundImages(plainText, range, typed, isImageAt);
+  if (!adjusted.changed && !typedImageCharacter) {
+    return NO;
+  }
+  if (adjusted.range.length > 0 || adjusted.text.length > 0) {
+    _applyingImageEdit = YES;
+    [self replaceTextInRange:adjusted.range withText:adjusted.text formattingRanges:@[] blockRanges:@[] imageRules:NO];
+    _applyingImageEdit = NO;
+    if (adjusted.caret != NSNotFound) {
+      _textView.selectedRange = NSMakeRange(MIN(adjusted.caret, ENRMGetPlainText(_textView).length), 0);
+      _lastSelectedRange = _textView.selectedRange;
+      [_inputEventEmitter emitOnChangeSelection];
+    }
+    [_typingController syncWithCursorBlock];
+    [self updateEmptyBulletMarker];
+  }
+  return YES;
+}
+
+/// Backspace (ENRMInputTextView's deleteBackward) next to or on a block image:
+/// select the image first, then delete it with its line; in front of an image
+/// drop an empty line above or step to the line above.
+- (BOOL)handleImageBackspace
+{
+  NSUndoManager *undoManager = _textView.undoManager;
+  if (_editSession.isComposing || undoManager.isUndoing || undoManager.isRedoing || ![_blockStore containsImages]) {
+    return NO;
+  }
+  NSString *plainText = ENRMGetPlainText(_textView);
+  NSRange selection = _textView.selectedRange;
+  ENRMIsImageAt isImageAt = [self imageTester];
+  BOOL handled = NO;
+  if (selection.length == 0) {
+    handled = [self runImageKeyAction:ENRMBackspaceAtImage(plainText, selection.location, isImageAt)];
+  } else {
+    ENRMImageAdjustedEdit *adjusted = ENRMAdjustEditAroundImages(plainText, selection, @"", isImageAt);
+    if (adjusted.changed) {
+      _applyingImageEdit = YES;
+      [self replaceTextInRange:adjusted.range
+                      withText:adjusted.text
+              formattingRanges:@[]
+                   blockRanges:@[]
+                    imageRules:NO];
+      _applyingImageEdit = NO;
+      if (adjusted.caret != NSNotFound) {
+        _textView.selectedRange = NSMakeRange(MIN(adjusted.caret, ENRMGetPlainText(_textView).length), 0);
+        _lastSelectedRange = _textView.selectedRange;
+        [_inputEventEmitter emitOnChangeSelection];
+      }
+      handled = YES;
+    }
+  }
+  if (handled) {
+    [_inputEventEmitter emitOnKeyPress:@""];
+  }
+  return handled;
+}
+
+/// Every U+FFFC must be a block image's. After an edit the stores did not see
+/// (the system undo, an IME), a character that still carries its image's
+/// attachment - or stands where an edit removed an image - gets its block back
+/// (on a line of its own); any other one goes.
+- (void)reconcileImageCharacters
+{
+  if (_reconcilingImages || _editSession.isComposing) {
+    return;
+  }
+  NSString *text = ENRMGetPlainText(_textView);
+  if ([text rangeOfString:@"\uFFFC"].location == NSNotFound) {
+    return;
+  }
+  _reconcilingImages = YES;
+  BOOL restored = NO;
+  for (NSInteger index = (NSInteger)text.length - 1; index >= 0; index--) {
+    NSUInteger position = (NSUInteger)index;
+    if ([text characterAtIndex:position] != kENRMImageCharacter || [_blockStore imageBlockAtLocation:position] != nil) {
+      continue;
+    }
+    ENRMInputImageAttachment *attachment = [_imageCoordinator attachmentAtLocation:position];
+    ENRMBlockRange *removed = [self takeRemovedImageAtLocation:position];
+    NSString *url = attachment != nil ? attachment.url : removed.imageURL;
+    NSString *alt = attachment != nil ? attachment.alt : removed.imageAlt ?: @"";
+    NSRange line = [text lineRangeForRange:NSMakeRange(position, 0)];
+    NSUInteger lineEnd = NSMaxRange(line);
+    while (lineEnd > line.location &&
+           ([text characterAtIndex:lineEnd - 1] == '\n' || [text characterAtIndex:lineEnd - 1] == '\r')) {
+      lineEnd--;
+    }
+    if (url != nil && line.location == position && lineEnd == position + 1) {
+      [_blockStore setBlockFromPrototype:[ENRMBlockRange imageRangeAtLocation:position url:url alt:alt]
+                       forParagraphRange:NSMakeRange(position, 0)
+                                  inText:text];
+      restored = YES;
+      continue;
+    }
+    if (url != nil) {
+      BOOL breakBefore = line.location < position;
+      BOOL breakAfter = position + 1 < lineEnd;
+      ENRMBlockRange *image = [ENRMBlockRange imageRangeAtLocation:breakBefore ? 1 : 0 url:url alt:alt];
+      [self replaceTextInRange:NSMakeRange(position, 1)
+                      withText:[NSString
+                                   stringWithFormat:@"%@\uFFFC%@", breakBefore ? @"\n" : @"", breakAfter ? @"\n" : @""]
+              formattingRanges:@[]
+                   blockRanges:@[ image ]
+                    imageRules:NO];
+    } else {
+      [self replaceTextInRange:NSMakeRange(position, 1)
+                      withText:@""
+              formattingRanges:@[]
+                   blockRanges:@[]
+                    imageRules:NO];
+    }
+    text = ENRMGetPlainText(_textView);
+  }
+  _reconcilingImages = NO;
+  if (restored) {
+    [_blockStore normalizeToLineBoundsInText:text];
+    [self applyFormatting];
+    [_inputEventEmitter emitFormattingChanged];
+  }
+}
+
+/// The block image under `point` (text view coordinates), or NSNotFound.
+- (NSUInteger)imageLocationAtPoint:(CGPoint)point
+{
+  if (![_blockStore containsImages]) {
+    return NSNotFound;
+  }
+  NSUInteger index = ENRMCharacterIndexAtPoint(_textView, point);
+  if (index == NSNotFound || ![self isImageAt:index]) {
+    return NSNotFound;
+  }
+  NSRange glyphRange = [_layoutManager glyphRangeForCharacterRange:NSMakeRange(index, 1) actualCharacterRange:NULL];
+  CGRect rect = [_layoutManager boundingRectForGlyphRange:glyphRange inTextContainer:_textView.textContainer];
+#if !TARGET_OS_OSX
+  rect = CGRectOffset(rect, _textView.textContainerInset.left, _textView.textContainerInset.top);
+#endif
+  return CGRectContainsPoint(rect, point) ? index : NSNotFound;
+}
+
+/// A tap on a block image selects it and reports it. Runs after UIKit's own
+/// tap handling, which would otherwise put the caret next to the image.
+- (void)handleImageTapAtPoint:(CGPoint)point
+{
+  NSUInteger location = [self imageLocationAtPoint:point];
+  if (location == NSNotFound) {
+    return;
+  }
+  __weak EnrichedMarkdownTextInput *weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    EnrichedMarkdownTextInput *strongSelf = weakSelf;
+    if (strongSelf == nil || ![strongSelf isImageAt:location]) {
+      return;
+    }
+    if (strongSelf->_textView.editable) {
+      ENRMFocusTextView(strongSelf->_textView);
+      [strongSelf selectImageAt:location];
+    }
+    [strongSelf pressImageAt:location];
+  });
 }
 
 - (void)insertText:(NSString *)text
@@ -1537,9 +2168,8 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   // itself. Without textWillChange/textDidChange it keeps the word it was building (e.g. a typed `#la` replaced by a
   // picked tag), joins the next words to it and a later autocorrection replaces that whole run with one word, so
   // typed words vanish. Telling the keyboard makes it read the text again. Focus, blur and reads change nothing.
-  static NSSet<NSString *> *readOnly = [NSSet setWithArray:@[
-    @"focus", @"blur", @"copyToClipboard", @"requestMarkdown", @"requestCaretRect"
-  ]];
+  static NSSet<NSString *> *readOnly =
+      [NSSet setWithArray:@[ @"focus", @"blur", @"copyToClipboard", @"requestMarkdown", @"requestCaretRect" ]];
   id<UITextInputDelegate> keyboard = [readOnly containsObject:(NSString *)commandName] ? nil : _textView.inputDelegate;
   [keyboard selectionWillChange:_textView];
   [keyboard textWillChange:_textView];
@@ -1809,7 +2439,9 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
                                                              pendingStyles:_typingController.pendingStyles
                                                       pendingStyleRemovals:_typingController.pendingStyleRemovals];
 
+  NSArray<ENRMBlockRange *> *imagesBeforeEdit = [self imageBlocksBeforeEdit];
   BOOL touchedNewline = [_editPipeline processTextChangeWithContext:context];
+  [self rememberImagesRemovedSince:imagesBeforeEdit];
 
   // Consumed: clear pre-edit state so stale values can't leak to the next edit.
   _preEditBlockType = ENRMInputBlockTypeParagraph;
@@ -1855,6 +2487,10 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 
   [_editPipeline detectLinksAtLocation:editLocation insertedLength:insertedLength];
 
+  // Budops fork: the system undo and IMEs change the text without the stores.
+  [self reconcileImageCharacters];
+  [self updateSelectedImage];
+
   [self updatePlaceholderVisibility];
   [_inputEventEmitter emitOnChangeText];
   [_inputEventEmitter emitOnChangeSelection];
@@ -1892,6 +2528,12 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
     changed = YES;
   }
 
+  // Budops fork: text typed after a block image must not carry its attachment.
+  if (attrs[NSAttachmentAttributeName] != nil) {
+    [attrs removeObjectForKey:NSAttachmentAttributeName];
+    changed = YES;
+  }
+
   if (changed) {
     _textView.typingAttributes = attrs;
   }
@@ -1923,7 +2565,15 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 
 - (BOOL)textView:(UITextView *)textView shouldChangeTextInRange:(NSRange)range replacementText:(NSString *)text
 {
+  if (_applyingImageEdit) {
+    return YES;
+  }
   [_inputEventEmitter emitOnKeyPress:text];
+  // Budops fork: the block image rules come first (an image next to a list
+  // marker or a link still follows them).
+  if ([self handleImageEditForReplacementRange:range replacementText:text]) {
+    return NO;
+  }
   if ([self deleteLinkForReplacementRange:range replacementText:text]) {
     return NO;
   }
@@ -2054,6 +2704,7 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   }
 
   [self manageSelectionBasedChanges];
+  [self updateSelectedImage];
 
   [_inputEventEmitter emitOnChangeSelection];
   [self updateActiveMention];

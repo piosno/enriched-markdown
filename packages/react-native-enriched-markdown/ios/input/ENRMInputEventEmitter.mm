@@ -14,6 +14,11 @@ static EnrichedMarkdownTextInputEventEmitter::OnChangeState ENRMFabricChangeStat
       .heading = {.isActive = s.headingLevel > 0, .level = static_cast<int>(s.headingLevel)},
       .unorderedList = {.isActive = s.unorderedList, .depth = static_cast<int>(s.unorderedList ? s.listDepth : 0)},
       .orderedList = {.isActive = s.orderedList, .depth = static_cast<int>(s.orderedList ? s.listDepth : 0)},
+      // Budops fork: the block image the selection is exactly on.
+      .image = {.isActive = s.image,
+                .url = s.imageURL,
+                .alt = s.imageAlt,
+                .start = static_cast<int>(s.image ? s.imageStart : -1)},
   };
 }
 
@@ -50,6 +55,10 @@ ENRMFabricContextMenuStyleState(ENRMInputStyleSnapshot s)
     NSInteger unorderedListDepth;
     BOOL orderedList;
     NSInteger orderedListDepth;
+    BOOL image;
+    std::string imageURL;
+    std::string imageAlt;
+    NSInteger imageStart;
   } _prevState;
 
   std::optional<CGRect> _prevCaretRect;
@@ -169,6 +178,22 @@ ENRMFabricContextMenuStyleState(ENRMInputStyleSnapshot s)
   emitter->onEndMention({.indicator = std::string([indicator UTF8String] ?: "")});
 }
 
+- (void)emitOnImagePressWithURL:(NSString *)url alt:(NSString *)alt start:(NSUInteger)start
+{
+  ENRM_GUARD_EMITTER(emitter);
+  emitter->onImagePress({
+      .url = std::string([url UTF8String] ?: ""),
+      .alt = std::string([alt UTF8String] ?: ""),
+      .start = static_cast<int>(start),
+  });
+}
+
+- (void)emitOnImageError:(NSString *)url
+{
+  ENRM_GUARD_EMITTER(emitter);
+  emitter->onImageError({.url = std::string([url UTF8String] ?: "")});
+}
+
 #pragma mark - Stateful emitters
 
 - (void)emitOnChangeState
@@ -182,7 +207,9 @@ ENRMFabricContextMenuStyleState(ENRMInputStyleSnapshot s)
       _prevState.spoiler == snapshot.spoiler && _prevState.link == snapshot.link &&
       _prevState.linkDestination == snapshot.linkDestination && _prevState.headingLevel == snapshot.headingLevel &&
       _prevState.unorderedList == snapshot.unorderedList && _prevState.unorderedListDepth == snapshot.listDepth &&
-      _prevState.orderedList == snapshot.orderedList && _prevState.orderedListDepth == snapshot.listDepth) {
+      _prevState.orderedList == snapshot.orderedList && _prevState.orderedListDepth == snapshot.listDepth &&
+      _prevState.image == snapshot.image && _prevState.imageURL == snapshot.imageURL &&
+      _prevState.imageAlt == snapshot.imageAlt && _prevState.imageStart == snapshot.imageStart) {
     return;
   }
 
@@ -198,6 +225,10 @@ ENRMFabricContextMenuStyleState(ENRMInputStyleSnapshot s)
   _prevState.unorderedListDepth = snapshot.listDepth;
   _prevState.orderedList = snapshot.orderedList;
   _prevState.orderedListDepth = snapshot.listDepth;
+  _prevState.image = snapshot.image;
+  _prevState.imageURL = snapshot.imageURL;
+  _prevState.imageAlt = snapshot.imageAlt;
+  _prevState.imageStart = snapshot.imageStart;
   _prevState.initialized = YES;
 
   emitter->onChangeState(ENRMFabricChangeState(snapshot));

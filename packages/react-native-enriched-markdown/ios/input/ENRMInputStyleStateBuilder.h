@@ -22,6 +22,11 @@ typedef struct {
   BOOL unorderedList;
   BOOL orderedList;
   NSInteger listDepth;
+  /// Budops fork: the block image the selection is exactly on.
+  BOOL image;
+  std::string imageURL;
+  std::string imageAlt;
+  NSInteger imageStart;
 } ENRMInputStyleSnapshot;
 
 @protocol ENRMInputStyleStateDataSource <NSObject>
@@ -32,6 +37,10 @@ typedef struct {
 - (NSInteger)headingLevelForCursorParagraph;
 - (nullable ENRMBlockRange *)listBlockForCursorParagraph;
 - (nullable ENRMFormattingRange *)linkForSelection:(NSRange)selection;
+
+@optional
+/// Budops fork: the block image the selection is exactly on, or nil.
+- (nullable ENRMBlockRange *)selectedImageBlock;
 
 @end
 

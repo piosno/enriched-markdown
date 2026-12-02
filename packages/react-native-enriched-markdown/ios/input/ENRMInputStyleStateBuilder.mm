@@ -2,6 +2,17 @@
 
 @implementation ENRMInputStyleStateBuilder
 
++ (void)setImageStateOnSnapshot:(ENRMInputStyleSnapshot *)snapshot
+                     dataSource:(id<ENRMInputStyleStateDataSource>)dataSource
+{
+  ENRMBlockRange *image =
+      [dataSource respondsToSelector:@selector(selectedImageBlock)] ? [dataSource selectedImageBlock] : nil;
+  snapshot->image = image != nil;
+  snapshot->imageURL = image.imageURL.UTF8String ?: "";
+  snapshot->imageAlt = image.imageAlt.UTF8String ?: "";
+  snapshot->imageStart = image != nil ? (NSInteger)image.range.location : -1;
+}
+
 + (void)setLinkStateOnSnapshot:(ENRMInputStyleSnapshot *)snapshot
                   forSelection:(NSRange)selection
                     dataSource:(id<ENRMInputStyleStateDataSource>)dataSource
@@ -30,6 +41,7 @@
   snapshot.unorderedList = listBlock != nil && listBlock.type == ENRMInputBlockTypeUnorderedListItem;
   snapshot.orderedList = listBlock != nil && listBlock.type == ENRMInputBlockTypeOrderedListItem;
   snapshot.listDepth = listBlock != nil ? listBlock.level : 0;
+  [self setImageStateOnSnapshot:&snapshot dataSource:dataSource];
 
   return snapshot;
 }

@@ -1,4 +1,5 @@
 #import "ENRMInputTextView.h"
+#import "ENRMInputBlockType.h"
 #import "ENRMInputLayoutManager.h"
 #import "EnrichedMarkdownTextInput+Internal.h"
 #import "EnrichedMarkdownTextInput.h"
@@ -113,12 +114,40 @@ NSString *const kENRMMarkdownPasteboardType = @"com.swmansion.enriched-markdown.
   }
 }
 
+/// Budops fork: next to a block image the caret keeps the height of a line of
+/// text (at the bottom of the picture's line) instead of the picture's height.
+- (CGRect)caretRectForPosition:(UITextPosition *)position
+{
+  CGRect rect = [super caretRectForPosition:position];
+  NSString *text = self.textStorage.string;
+  NSInteger offset = [self offsetFromPosition:self.beginningOfDocument toPosition:position];
+  BOOL nextToImage = (offset > 0 && (NSUInteger)offset <= text.length &&
+                      [text characterAtIndex:(NSUInteger)offset - 1] == kENRMImageCharacter) ||
+                     (offset >= 0 && (NSUInteger)offset < text.length &&
+                      [text characterAtIndex:(NSUInteger)offset] == kENRMImageCharacter);
+  if (!nextToImage) {
+    return rect;
+  }
+  UIFont *font = self.typingAttributes[NSFontAttributeName] ?: self.font;
+  CGFloat height = ceil(font != nil ? font.lineHeight : 20);
+  if (rect.size.height > height * 1.5) {
+    rect.origin.y = CGRectGetMaxY(rect) - height;
+    rect.size.height = height;
+  }
+  return rect;
+}
+
 - (void)deleteBackward
 {
   // Backspace at the very start of the document doesn't fire the text-change
   // delegate (nothing precedes the caret), so removing/outdenting the first
   // line's list marker has to be handled here.
   if (self.markdownTextInput != nil && [self.markdownTextInput handleBackspaceAtDocumentStart]) {
+    return;
+  }
+  // Budops fork: the block image rules take Backspace here as well as in the
+  // text-change delegate, which UIKit does not ask on every path.
+  if (self.markdownTextInput != nil && [self.markdownTextInput handleImageBackspace]) {
     return;
   }
   [super deleteBackward];

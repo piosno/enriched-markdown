@@ -44,6 +44,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)emitOnStartMention:(NSString *)indicator;
 - (void)emitOnChangeMentionWithIndicator:(NSString *)indicator text:(NSString *)text;
 - (void)emitOnEndMention:(NSString *)indicator;
+/// Budops fork: block images.
+- (void)emitOnImagePressWithURL:(NSString *)url alt:(NSString *)alt start:(NSUInteger)start;
+- (void)emitOnImageError:(NSString *)url;
 - (void)requestMarkdown:(NSInteger)requestId;
 - (void)requestCaretRect:(NSInteger)requestId;
 
