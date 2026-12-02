@@ -23,6 +23,8 @@ import com.swmansion.enriched.markdown.input.events.OnChangeStateEvent
 import com.swmansion.enriched.markdown.input.events.OnChangeTextEvent
 import com.swmansion.enriched.markdown.input.events.OnContextMenuItemPressEvent
 import com.swmansion.enriched.markdown.input.events.OnEndMentionEvent
+import com.swmansion.enriched.markdown.input.events.OnImageErrorEvent
+import com.swmansion.enriched.markdown.input.events.OnImagePressEvent
 import com.swmansion.enriched.markdown.input.events.OnInputBlurEvent
 import com.swmansion.enriched.markdown.input.events.OnInputFocusEvent
 import com.swmansion.enriched.markdown.input.events.OnInputKeyPressEvent
@@ -30,6 +32,8 @@ import com.swmansion.enriched.markdown.input.events.OnLinkDetectedEvent
 import com.swmansion.enriched.markdown.input.events.OnRequestCaretRectResultEvent
 import com.swmansion.enriched.markdown.input.events.OnRequestMarkdownResultEvent
 import com.swmansion.enriched.markdown.input.events.OnStartMentionEvent
+import com.swmansion.enriched.markdown.input.images.InputImageConfig
+import com.swmansion.enriched.markdown.input.images.InputImageStyle
 import com.swmansion.enriched.markdown.input.layout.InputMeasurementStore
 import com.swmansion.enriched.markdown.input.model.StyleType
 import com.swmansion.enriched.markdown.input.toolbar.FormatMenuConfig
@@ -57,7 +61,13 @@ class EnrichedMarkdownTextInputManager :
     props: ReactStylesDiffMap?,
     stateWrapper: StateWrapper?,
   ): Any? {
+    val firstState = view.stateWrapper == null
     view.stateWrapper = stateWrapper
+    // Budops fork: a picture can load (and change an image's height) before the view has
+    // its state to report the new height through; report it now.
+    if (firstState && stateWrapper != null && view.blockStore.allRanges.any { it.isImage }) {
+      view.layoutManager.invalidateLayout()
+    }
     return super.updateState(view, props, stateWrapper)
   }
 
@@ -104,6 +114,8 @@ class EnrichedMarkdownTextInputManager :
       OnStartMentionEvent.EVENT_NAME,
       OnChangeMentionEvent.EVENT_NAME,
       OnEndMentionEvent.EVENT_NAME,
+      OnImagePressEvent.EVENT_NAME,
+      OnImageErrorEvent.EVENT_NAME,
     ).associateWithTo(mutableMapOf()) { name -> mapOf("registrationName" to name) }
 
   // Props
@@ -348,25 +360,31 @@ class EnrichedMarkdownTextInputManager :
     view.setLinkRegex(config)
   }
 
-  // Budops fork: block images. The Android input draws none yet (`inputImagesSupported` is false), so these props
-  // are accepted and ignored.
+  // Budops fork: block images (a line holding only `![alt](url)`). Applied together in
+  // afterUpdateTransaction.
   @ReactProp(name = "imageSources")
   override fun setImageSources(
     view: EnrichedMarkdownTextInputView?,
     value: ReadableArray?,
-  ) = Unit
+  ) {
+    view?.imageController?.setSources(InputImageConfig.sourcesFromProps(value))
+  }
 
   @ReactProp(name = "hiddenImageCaptions")
   override fun setHiddenImageCaptions(
     view: EnrichedMarkdownTextInputView?,
     value: ReadableArray?,
-  ) = Unit
+  ) {
+    view?.imageController?.setHiddenCaptions(InputImageConfig.captionsFromProps(value))
+  }
 
   @ReactProp(name = "imageStyle")
   override fun setImageStyle(
     view: EnrichedMarkdownTextInputView?,
     value: ReadableMap?,
-  ) = Unit
+  ) {
+    view?.imageController?.setStyle(InputImageStyle.fromProps(value))
+  }
 
   @ReactProp(name = "mentionIndicators")
   override fun setMentionIndicators(
@@ -509,15 +527,18 @@ class EnrichedMarkdownTextInputManager :
     }
   }
 
-  // Budops fork: block images. The Android input draws none yet (`inputImagesSupported` is false), so the command,
-  // which JS never sends here, does nothing.
+  // Budops fork: block images.
   override fun insertImage(
     view: EnrichedMarkdownTextInputView?,
     url: String?,
     alt: String?,
-  ) = Unit
+  ) {
+    if (url != null) view?.insertImage(url, alt.orEmpty())
+  }
 
-  override fun removeImage(view: EnrichedMarkdownTextInputView?) = Unit
+  override fun removeImage(view: EnrichedMarkdownTextInputView?) {
+    view?.removeImage()
+  }
 
   override fun insertMention(
     view: EnrichedMarkdownTextInputView?,

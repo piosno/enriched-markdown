@@ -1,9 +1,11 @@
 package com.swmansion.enriched.markdown.input.formatting
 
 import android.util.Log
+import com.swmansion.enriched.markdown.input.model.BlockImage
 import com.swmansion.enriched.markdown.input.model.BlockRange
 import com.swmansion.enriched.markdown.input.model.BlockType
 import com.swmansion.enriched.markdown.input.model.FormattingRange
+import com.swmansion.enriched.markdown.input.model.IMAGE_CHAR
 import com.swmansion.enriched.markdown.input.model.StyleType
 
 object MarkdownSerializer {
@@ -34,7 +36,126 @@ object MarkdownSerializer {
     ranges: List<FormattingRange>,
     blockRanges: List<BlockRange>,
     blockPrefixProvider: (BlockRange) -> String,
-  ): String = stripZwsp(serializeWithAnchors(text, ranges, blockRanges, blockPrefixProvider))
+  ): String {
+    // Budops fork: each U+FFFC is written as its block image's Markdown (or dropped when
+    // no image block claims it), after the block pass, so the line-count invariant there
+    // still holds. Styles never cover an image character.
+    val replacements = imageReplacements(text, blockRanges)
+    if (replacements == null) {
+      return stripZwsp(serializeWithAnchors(text, ranges, blockRanges, blockPrefixProvider))
+    }
+    val kept = withoutImageCharacters(ranges, replacements.keys)
+    val markdown = serializeWithAnchors(text, kept, blockRanges, blockPrefixProvider)
+    return stripZwsp(substituteImages(markdown, replacements))
+  }
+
+  /**
+   * Budops fork: the Markdown of a block image. `alt` keeps to one line and holds no
+   * brackets, so the line reads back as the same image; the url is written like a link
+   * destination.
+   */
+  fun imageMarkdown(image: BlockImage): String {
+    val alt =
+      image.alt
+        .replace(Regex("[\\[\\]\r\n]"), " ")
+        .replace(IMAGE_CHAR.toString(), "")
+    return "![$alt](${linkDestination(image.url)})"
+  }
+
+  /**
+   * A bare destination ends at the first whitespace and at an unbalanced ")", so a url
+   * carrying either goes in angle brackets, where "<" and ">" need escaping as well.
+   * Backslashes are doubled first, and line endings are percent-encoded: no form admits
+   * one, and one reaching the output would break the line-count invariant. Mirrors the
+   * web serializer.
+   */
+  private fun linkDestination(url: String): String {
+    val escaped =
+      url
+        .replace("\\", "\\\\")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    if (escaped.none { it.isWhitespace() } && hasBalancedParens(escaped)) return escaped
+    return "<" + escaped.replace("<", "\\<").replace(">", "\\>") + ">"
+  }
+
+  private fun hasBalancedParens(url: String): Boolean {
+    var depth = 0
+    for (char in url) {
+      if (char == '(') {
+        depth++
+      } else if (char == ')' && --depth < 0) {
+        return false
+      }
+    }
+    return depth == 0
+  }
+
+  /**
+   * What stands in for each U+FFFC of [text]: a block image's Markdown, or nothing for a
+   * character no image block claims (pasted from elsewhere). Null when the text holds
+   * none, the common case.
+   */
+  private fun imageReplacements(
+    text: String,
+    blockRanges: List<BlockRange>,
+  ): Map<Int, String>? {
+    if (text.indexOf(IMAGE_CHAR) < 0) return null
+    val replacements = sortedMapOf<Int, String>()
+    var at = text.indexOf(IMAGE_CHAR)
+    while (at >= 0) {
+      replacements[at] = ""
+      at = text.indexOf(IMAGE_CHAR, at + 1)
+    }
+    for (block in blockRanges) {
+      val image = block.image ?: continue
+      if (block.type == BlockType.IMAGE && block.start in text.indices && text[block.start] == IMAGE_CHAR) {
+        replacements[block.start] = imageMarkdown(image)
+      }
+    }
+    return replacements
+  }
+
+  /** Splits each range around the image characters, so no delimiter wraps one. */
+  private fun withoutImageCharacters(
+    ranges: List<FormattingRange>,
+    positions: Set<Int>,
+  ): List<FormattingRange> {
+    val result = ArrayList<FormattingRange>(ranges.size)
+    for (range in ranges) {
+      var start = range.start
+      for (at in positions) {
+        if (at < start || at >= range.end) continue
+        if (at > start) result.add(FormattingRange(range.type, start, at, range.url))
+        start = at + 1
+      }
+      if (range.end > start) result.add(FormattingRange(range.type, start, range.end, range.url))
+    }
+    return result
+  }
+
+  /**
+   * Replaces the image characters of the serialized [markdown] in order: inline and block
+   * serialization add delimiters and prefixes but never drop or reorder a character of
+   * the text, so the n-th U+FFFC of the output is the n-th of the text.
+   */
+  private fun substituteImages(
+    markdown: String,
+    replacements: Map<Int, String>,
+  ): String {
+    val inOrder = replacements.values.iterator()
+    val result = StringBuilder(markdown.length + replacements.size * 24)
+    var written = 0
+    var at = markdown.indexOf(IMAGE_CHAR)
+    while (at >= 0 && inOrder.hasNext()) {
+      result.append(markdown, written, at)
+      result.append(inOrder.next())
+      written = at + 1
+      at = markdown.indexOf(IMAGE_CHAR, written)
+    }
+    result.append(markdown, written, markdown.length)
+    return result.toString()
+  }
 
   private fun serializeWithAnchors(
     text: String,

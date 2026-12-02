@@ -91,6 +91,20 @@ inline folly::dynamic toDynamic(const EnrichedMarkdownTextInputProps &props) {
   serializedProps["fontFamily"] = props.fontFamily;
   serializedProps["lineHeight"] = props.lineHeight;
 
+  // Budops fork: a block image's height comes from its source's aspect ratio, the image
+  // style and whether its caption is drawn.
+  folly::dynamic imageSources = folly::dynamic::array();
+  for (const auto &source : props.imageSources) {
+    imageSources.push_back(toDynamic(source));
+  }
+  serializedProps["imageSources"] = std::move(imageSources);
+  folly::dynamic hiddenImageCaptions = folly::dynamic::array();
+  for (const auto &caption : props.hiddenImageCaptions) {
+    hiddenImageCaptions.push_back(caption);
+  }
+  serializedProps["hiddenImageCaptions"] = std::move(hiddenImageCaptions);
+  serializedProps["imageStyle"] = toDynamic(props.imageStyle);
+
   return serializedProps;
 }
 #endif

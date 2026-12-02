@@ -15,6 +15,8 @@ package com.swmansion.enriched.markdown.input.model
  *   H-level (1-6); list items use it for nesting depth.
  * @property ordinal 1-based position of an ordered list item among its adjacent
  *   siblings at the same depth; recomputed by the store's list-metadata pass.
+ * @property image Budops fork: the `url` and `alt` of an [BlockType.IMAGE] block, set on
+ *   (and only on) one.
  */
 class BlockRange(
   val type: BlockType,
@@ -22,8 +24,27 @@ class BlockRange(
   override var end: Int,
   var level: Int = 0,
   var ordinal: Int = 1,
+  val image: BlockImage? = null,
 ) : MutableRangeBounds {
   val length: Int get() = end - start
 
-  fun copy(): BlockRange = BlockRange(type, start, end, level, ordinal)
+  fun copy(): BlockRange = BlockRange(type, start, end, level, ordinal, image)
+
+  /** A copy at other bounds, payload included (clipboard clipping). */
+  fun copy(
+    start: Int,
+    end: Int,
+  ): BlockRange = BlockRange(type, start, end, level, ordinal, image)
+
+  /** Budops fork: whether this is a block image carrying its payload. */
+  val isImage: Boolean get() = type == BlockType.IMAGE && image != null
 }
+
+/**
+ * Budops fork: what a block image (a line holding only `![alt](url)`) carries.
+ * Immutable, so ranges and their copies can share it.
+ */
+data class BlockImage(
+  val url: String,
+  val alt: String,
+)

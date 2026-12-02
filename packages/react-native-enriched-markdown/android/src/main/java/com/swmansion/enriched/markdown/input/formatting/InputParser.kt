@@ -1,8 +1,10 @@
 package com.swmansion.enriched.markdown.input.formatting
 
+import com.swmansion.enriched.markdown.input.model.BlockImage
 import com.swmansion.enriched.markdown.input.model.BlockRange
 import com.swmansion.enriched.markdown.input.model.BlockType
 import com.swmansion.enriched.markdown.input.model.FormattingRange
+import com.swmansion.enriched.markdown.input.model.IMAGE_CHAR
 import com.swmansion.enriched.markdown.input.model.MAX_LIST_DEPTH
 import com.swmansion.enriched.markdown.input.model.StyleType
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
@@ -26,7 +28,9 @@ object InputParser {
     // output path; strip it from incoming markdown too (web paste, JS-supplied
     // values) so a foreign copy can't seed a stray anchor into the buffer. Done
     // before parsing so plain-text offsets and ranges stay consistent.
-    val markdown = MarkdownSerializer.stripZwsp(rawMarkdown)
+    // Budops fork: likewise U+FFFC, which only ever stands for a block image the parser
+    // itself makes.
+    val markdown = MarkdownSerializer.stripZwsp(rawMarkdown).replace(IMAGE_CHAR.toString(), "")
     if (markdown.isEmpty()) {
       return ParseResult("", emptyList(), emptyList())
     }
@@ -105,6 +109,19 @@ object InputParser {
       if (index > 0 && listDepth == 0 && child.type.isTopLevelBlock() && plainText.isNotEmpty()) {
         plainText.append("\n".repeat(blankRuns.removeFirstOrNull() ?: 2))
       }
+      if (isBlockImage(node, index, listDepth, activeStyles)) {
+        val start = plainText.length
+        plainText.append(IMAGE_CHAR)
+        blockRanges.add(
+          BlockRange(
+            BlockType.IMAGE,
+            start,
+            start + 1,
+            image = BlockImage(child.getAttribute("url").orEmpty(), nodeText(child)),
+          ),
+        )
+        continue
+      }
       walkNode(child, plainText, ranges, blockRanges, activeStyles, blankRuns, childListDepth, childOrdered)
     }
 
@@ -140,6 +157,42 @@ object InputParser {
       }
     }
   }
+
+  private fun isLineBreak(node: MarkdownASTNode?): Boolean = node?.type == NodeType.SoftBreak || node?.type == NodeType.LineBreak
+
+  /**
+   * Budops fork: an image alone on its line - in a paragraph, outside any style, with
+   * nothing but a line break (or the paragraph's edge) on either side - is a block image.
+   * md4c keeps lines joined by a single newline in one paragraph, so
+   * "text\n![a](u)\ntext" counts too. Under a list item only on a later line (a lazy
+   * continuation, which is how an image line written after an item reads back), never on
+   * the item's own first line. A title (`![a](u "t")`) has no place in the input, so
+   * that image stays as it was.
+   */
+  private fun isBlockImage(
+    parent: MarkdownASTNode,
+    index: Int,
+    listDepth: Int,
+    activeStyles: ArrayDeque<ActiveStyle>,
+  ): Boolean {
+    val children = parent.children
+    val child = children[index]
+    return child.type == NodeType.Image &&
+      (parent.type == NodeType.Paragraph || parent.type == NodeType.ListItem) &&
+      (listDepth == 0 || index > 0) &&
+      activeStyles.isEmpty() &&
+      (index == 0 || isLineBreak(children[index - 1])) &&
+      (index == children.size - 1 || isLineBreak(children[index + 1])) &&
+      child.getAttribute("title").isNullOrEmpty()
+  }
+
+  /** The text of a node (an image's alt): line breaks read as spaces. */
+  private fun nodeText(node: MarkdownASTNode): String =
+    when (node.type) {
+      NodeType.SoftBreak, NodeType.LineBreak -> " "
+      NodeType.Text -> node.content
+      else -> if (node.children.isEmpty()) node.content else node.children.joinToString("") { nodeText(it) }
+    }
 
   private fun nodeTypeToStyleType(nodeType: NodeType): StyleType? =
     when (nodeType) {

@@ -20,6 +20,10 @@ enum class BlockType {
   HEADING_6,
   UNORDERED_LIST_ITEM,
   ORDERED_LIST_ITEM,
+
+  // Budops fork: a block image - a line holding exactly one U+FFFC, which stands for
+  // `![alt](url)`. Not anchored and never continued by Enter.
+  IMAGE,
   ;
 
   companion object {
@@ -46,3 +50,6 @@ enum class BlockType {
 
 /** Maximum bullet-list nesting depth (0-based), so indent can't run away unbounded. */
 const val MAX_LIST_DEPTH = 5
+
+/** Budops fork: the character a block image occupies, alone on its line. */
+const val IMAGE_CHAR = '\uFFFC'
