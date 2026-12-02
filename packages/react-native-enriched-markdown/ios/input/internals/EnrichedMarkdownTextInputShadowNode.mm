@@ -3,6 +3,22 @@
 #import "EnrichedMarkdownTextInput.h"
 #import <react/utils/ManagedObjectWrapper.h>
 #import <yoga/Yoga.h>
+#include <algorithm>
+#include <cmath>
+
+// BUDOPS patch (055): the result of a measurement on the main thread, shared with the layout thread that may stop waiting.
+@interface ENRMPatchMeasureBox : NSObject
+@property (nonatomic) CGSize size;
+@property (nonatomic) BOOL measured;
+@property (nonatomic) BOOL abandoned;
+@end
+
+@implementation ENRMPatchMeasureBox
+@end
+
+@interface EnrichedMarkdownTextInput (ENRMPatchMeasure)
+- (void)requestHeightUpdate;
+@end
 
 namespace facebook::react {
 
@@ -17,7 +33,11 @@ EnrichedMarkdownTextInputShadowNode::EnrichedMarkdownTextInputShadowNode(const S
 
 EnrichedMarkdownTextInputShadowNode::EnrichedMarkdownTextInputShadowNode(const ShadowNode &sourceShadowNode,
                                                                          const ShadowNodeFragment &fragment)
-    : ConcreteViewShadowNode(sourceShadowNode, fragment)
+    : ConcreteViewShadowNode(sourceShadowNode, fragment),
+      // BUDOPS patch (as react-native-enriched-html #852): a clone carries the counter the node already reacted to,
+      // so only a new height request dirties the layout (otherwise every clone re-measures).
+      localHeightRecalculationCounter_(
+          static_cast<const EnrichedMarkdownTextInputShadowNode &>(sourceShadowNode).localHeightRecalculationCounter_)
 {
   dirtyLayoutIfNeeded();
 }
@@ -55,35 +75,80 @@ Size EnrichedMarkdownTextInputShadowNode::measureContent(const LayoutContext &la
       (RCTInternalGenericWeakWrapper *)unwrapManagedObject(getStateData().getComponentViewRef());
   EnrichedMarkdownTextInput *view = weakWrapper ? (EnrichedMarkdownTextInput *)weakWrapper.object : nil;
 
-  __block Float clampedWidth;
-  __block Float clampedHeight;
+  auto clamp = [layoutConstraints](CGSize size) {
+    Float width = std::max((Float)size.width, layoutConstraints.minimumSize.width);
+    width = std::min(width, layoutConstraints.maximumSize.width);
+    Float height = std::max((Float)size.height, layoutConstraints.minimumSize.height);
+    if (std::isfinite(layoutConstraints.maximumSize.height)) {
+      height = std::min(height, layoutConstraints.maximumSize.height);
+    }
+    return Size{width, height};
+  };
+  const Float maxHeight = layoutConstraints.maximumSize.height;
 
-  void (^measureBlock)(void) = ^{
+  if ([NSThread isMainThread]) {
+    CGSize size = view ? [view measureSize:maxWidth] : [setupMockInputView_(maxWidth) measureSize:maxWidth];
+    Size clamped = clamp(size);
+    [view didMeasureWithMaxHeight:maxHeight measuredHeight:clamped.height];
+    return clamped;
+  }
+
+  // BUDOPS patch (055, the same deadlock as react-native-enriched-html #848): layout runs off the main thread while it
+  // holds the shadow tree lock, and the main thread may be waiting for that lock (a ScrollView or a screen committing
+  // its state). Waiting for the main thread here without a limit freezes the app, so the measurement goes to the main
+  // thread asynchronously and is awaited for at most 100 ms. On a timeout the last laid-out size stands, and the view
+  // asks for a new measurement once the main thread has measured.
+  ENRMPatchMeasureBox *box = [ENRMPatchMeasureBox new];
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  const Props::Shared props = this->getProps();
+  dispatch_async(dispatch_get_main_queue(), ^{
     CGSize size;
     if (view) {
       size = [view measureSize:maxWidth];
     } else {
-      EnrichedMarkdownTextInput *mockView = setupMockInputView_(maxWidth);
+      EnrichedMarkdownTextInput *mockView =
+          [[EnrichedMarkdownTextInput alloc] initWithFrame:CGRectMake(20000, 20000, maxWidth, 1000)];
+      [mockView.editSession enterPhase:ENRMEditPhaseImporting];
+      [mockView updateProps:props oldProps:nullptr];
       size = [mockView measureSize:maxWidth];
     }
-
-    clampedWidth = std::max((Float)size.width, layoutConstraints.minimumSize.width);
-    clampedWidth = std::min(clampedWidth, layoutConstraints.maximumSize.width);
-    clampedHeight = std::max((Float)size.height, layoutConstraints.minimumSize.height);
-    if (std::isfinite(layoutConstraints.maximumSize.height)) {
-      clampedHeight = std::min(clampedHeight, layoutConstraints.maximumSize.height);
+    BOOL late;
+    @synchronized(box) {
+      box.size = size;
+      box.measured = YES;
+      late = box.abandoned;
     }
+    if (late && view) {
+      [view requestHeightUpdate];
+    } else {
+      dispatch_semaphore_signal(done);
+    }
+  });
 
-    [view didMeasureWithMaxHeight:layoutConstraints.maximumSize.height measuredHeight:clampedHeight];
-  };
-
-  if ([NSThread isMainThread]) {
-    measureBlock();
-  } else {
-    dispatch_sync(dispatch_get_main_queue(), measureBlock);
+  if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) == 0) {
+    CGSize size;
+    @synchronized(box) {
+      size = box.size;
+    }
+    Size clamped = clamp(size);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [view didMeasureWithMaxHeight:maxHeight measuredHeight:clamped.height];
+    });
+    return clamped;
   }
 
-  return {clampedWidth, clampedHeight};
+  BOOL measuredMeanwhile;
+  CGSize size;
+  @synchronized(box) {
+    box.abandoned = YES;
+    measuredMeanwhile = box.measured;
+    size = box.size;
+  }
+  if (measuredMeanwhile) {
+    return clamp(size);
+  }
+  const auto previous = getLayoutMetrics().frame.size;
+  return clamp(CGSizeMake(maxWidth, previous.height));
 }
 
 } // namespace facebook::react
