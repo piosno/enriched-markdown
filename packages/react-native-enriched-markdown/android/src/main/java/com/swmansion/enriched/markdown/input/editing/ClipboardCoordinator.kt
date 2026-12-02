@@ -52,7 +52,8 @@ class ClipboardCoordinator(
       if (block.end <= selStart || block.start >= selEnd) continue
       val clippedStart = maxOf(block.start, selStart)
       val clippedEnd = minOf(block.end, selEnd)
-      clippedBlockRanges.add(BlockRange(block.type, clippedStart - selStart, clippedEnd - selStart, block.level))
+      // Budops fork: a block image keeps its url and alt.
+      clippedBlockRanges.add(BlockRange(block.type, clippedStart - selStart, clippedEnd - selStart, block.level, image = block.image))
     }
 
     return MarkdownSerializer.serialize(selectedText, clippedRanges, clippedBlockRanges) { block ->

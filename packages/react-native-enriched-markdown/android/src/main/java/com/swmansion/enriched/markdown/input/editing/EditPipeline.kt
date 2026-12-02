@@ -67,23 +67,36 @@ class EditPipeline(
   private val eventEmitter: InputEventEmitter,
   private val host: EditPipelineHost,
 ) {
+  // Budops fork: block image rules for edits the IME already made.
+  private val imageEdits = ImageEditCoordinator(formattingStore, blockStore, host)
+
   /**
    * Main entry point — called once per user-driven text change. The [context]
    * captures the edit parameters and pre-edit state as an immutable snapshot.
    */
-  fun processTextChange(context: EditContext) {
-    adjustStores(context)
+  fun processTextChange(editContext: EditContext) {
+    // Budops fork: whether the edit deleted a block image, read before the store follows it.
+    val deletedImage =
+      editContext.deletedLength > 0 &&
+        blockStore.containsImageStart(editContext.editStart, editContext.editStart + editContext.deletedLength)
+    adjustStores(editContext)
+    // Budops fork: text next to an image goes to a line of its own, an image goes with
+    // its line; the context grows to cover those fix-ups.
+    var context = imageEdits.applyAfterEdit(editContext, deletedImage) { caret -> host.setViewSelection(caret) }
+    val imageFixedUp = context !== editContext
     pruneOrphanedAnchors()
     val emptyItemLineStart = continueBlocks(context)
     convertMarkdownShortcut(context)
     host.editable?.let { blockStore.normalizeToLineBounds(it) }
+    val beforeStrip = context
+    context = imageEdits.stripOrphanImageChars(context)
     applyPendingStyles(context)
 
     // Settle the ZWSP anchor BEFORE stamping spans, so block formatting runs
     // exactly once over the final text/ranges — otherwise a pre-ZWSP and
     // post-ZWSP span would both land on the empty line ("double bullet" bug).
     val anchorChanged = host.syncEmptyListAnchor(restamp = false, anchorLineStart = emptyItemLineStart)
-    val touchedNewline = anchorChanged || editTouchedNewline(context)
+    val touchedNewline = anchorChanged || imageFixedUp || context !== beforeStrip || editTouchedNewline(context)
 
     applyInlineFormatting()
     applyBlockFormatting(touchedNewline, context.editStart, context.insertedLength)

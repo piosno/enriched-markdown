@@ -7,7 +7,9 @@ import android.text.Editable
 import android.text.SpannableStringBuilder
 import android.text.StaticLayout
 import android.text.TextPaint
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.bridge.ReadableType
 import com.facebook.react.uimanager.PixelUtil
 import com.facebook.react.views.text.TextAttributes
 import com.facebook.yoga.YogaMeasureMode
@@ -15,6 +17,10 @@ import com.facebook.yoga.YogaMeasureOutput
 import com.swmansion.enriched.markdown.input.copy
 import com.swmansion.enriched.markdown.input.formatting.InputFormatter
 import com.swmansion.enriched.markdown.input.formatting.InputParser
+import com.swmansion.enriched.markdown.input.images.InputImageConfig
+import com.swmansion.enriched.markdown.input.images.InputImageEnvironment
+import com.swmansion.enriched.markdown.input.images.InputImageSpan
+import com.swmansion.enriched.markdown.input.images.InputImageStyle
 import com.swmansion.enriched.markdown.input.model.BlockRange
 import com.swmansion.enriched.markdown.input.spans.applyBodyLineHeightSpan
 import com.swmansion.enriched.markdown.input.spans.bodyLineMinimumFontMetrics
@@ -192,6 +198,19 @@ object InputMeasurementStore {
     props?.getMap("markdownStyle")?.let { markdownStyleMap ->
       formatter.updateStyle(MarkdownStyleParser.parse(markdownStyleMap))
     }
+    // Budops fork: block images sized from the props (pictures loaded earlier keep their
+    // aspect ratio), before the view exists.
+    if (parseResult.blockRanges.any { it.isImage }) {
+      formatter.imageEnvironment =
+        InputImageEnvironment(
+          InputImageConfig(
+            sources = InputImageConfig.sourcesFromProps(props?.arrayOrNull("imageSources")),
+            hiddenCaptions = InputImageConfig.captionsFromProps(props?.arrayOrNull("hiddenImageCaptions")),
+            style = InputImageStyle.fromProps(props?.mapOrNull("imageStyle")),
+          ),
+          null,
+        )
+    }
 
     val paint =
       TextPaint().apply {
@@ -230,11 +249,15 @@ object InputMeasurementStore {
     val hasText = !text.isNullOrEmpty()
     val spannable = SpannableStringBuilder(if (hasText) text else hint ?: "")
     applyBodyLineHeightSpan(spannable, textAttributes)
-    if (hasText) {
-      formatter.applyBlockFormatting(spannable, blockRanges)
-    }
-
     val widthPx = maxWidth.toInt().coerceAtLeast(0)
+    if (hasText) {
+      // Budops fork: fresh image spans (never the view's, which this snapshot shares),
+      // sized for the width measured here.
+      formatter.applyBlockFormatting(spannable, blockRanges, 0, spannable.length, reuseImageSpans = false)
+      for (span in spannable.getSpans(0, spannable.length, InputImageSpan::class.java)) {
+        span.layoutWidthPx = widthPx
+      }
+    }
 
     val builder =
       StaticLayout.Builder
@@ -274,6 +297,11 @@ object InputMeasurementStore {
       it.bottom = bottom
       it.leading = leading
     }
+
+  private fun ReadableMap.arrayOrNull(key: String): ReadableArray? =
+    if (hasKey(key) && getType(key) == ReadableType.Array) getArray(key) else null
+
+  private fun ReadableMap.mapOrNull(key: String): ReadableMap? = if (hasKey(key) && getType(key) == ReadableType.Map) getMap(key) else null
 
   private fun ReadableMap.positiveFloat(key: String): Float? = if (hasKey(key)) getDouble(key).toFloat().takeIf { it > 0f } else null
 

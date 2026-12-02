@@ -3,6 +3,8 @@ package com.swmansion.enriched.markdown.input.formatting
 import android.text.Spannable
 import android.text.style.CharacterStyle
 import com.facebook.react.views.text.TextAttributes
+import com.swmansion.enriched.markdown.input.images.InputImageEnvironment
+import com.swmansion.enriched.markdown.input.images.InputImageSpan
 import com.swmansion.enriched.markdown.input.model.BlockRange
 import com.swmansion.enriched.markdown.input.model.BlockType
 import com.swmansion.enriched.markdown.input.model.FormattingRange
@@ -12,6 +14,7 @@ import com.swmansion.enriched.markdown.input.spans.InputListItemSpacingSpan
 import com.swmansion.enriched.markdown.input.styles.BlockHandler
 import com.swmansion.enriched.markdown.input.styles.BoldStyleHandler
 import com.swmansion.enriched.markdown.input.styles.HeadingBlockHandler
+import com.swmansion.enriched.markdown.input.styles.ImageBlockHandler
 import com.swmansion.enriched.markdown.input.styles.ItalicStyleHandler
 import com.swmansion.enriched.markdown.input.styles.LinkStyleHandler
 import com.swmansion.enriched.markdown.input.styles.OrderedListBlockHandler
@@ -52,12 +55,20 @@ class InputFormatter(
    * under every `HEADING_n` key. One [UnorderedListBlockHandler] serves every list
    * depth (depth lives on the range), so it is mapped under the single list key.
    */
+  /**
+   * Budops fork: the image props and the view that draws block images. Replaced, never
+   * mutated, so a [copy] taken for measurement keeps a consistent value.
+   */
+  @Volatile
+  var imageEnvironment: InputImageEnvironment = InputImageEnvironment.NONE
+
   val blockHandlers: Map<BlockType, BlockHandler> =
     buildMap {
       val heading = HeadingBlockHandler()
       for (type in BlockType.HEADINGS) put(type, heading)
       put(BlockType.UNORDERED_LIST_ITEM, UnorderedListBlockHandler(displayDensity))
       put(BlockType.ORDERED_LIST_ITEM, OrderedListBlockHandler(displayDensity))
+      put(BlockType.IMAGE, ImageBlockHandler { imageEnvironment })
     }
 
   fun handlerForBlock(type: BlockType): BlockHandler? = blockHandlers[type]
@@ -171,8 +182,12 @@ class InputFormatter(
     blockRanges: List<BlockRange>,
     scopeStart: Int,
     scopeEnd: Int,
+    reuseImageSpans: Boolean = true,
   ) {
-    val currentStyle = style ?: return
+    // Budops fork: block images do not depend on the markdown style, so they are drawn
+    // (and measured, e.g. before the markdownStyle prop arrives) without one.
+    val currentStyle = style
+    if (currentStyle == null && blockRanges.none { it.isImage }) return
     if (blockHandlers.isEmpty()) return
 
     val start = scopeStart.coerceIn(0, spannable.length)
@@ -184,7 +199,11 @@ class InputFormatter(
       spannable
         .getSpans(start, end, Any::class.java)
         .filter { span -> span is MarkdownSpan && blockSpanClasses.any { it.isInstance(span) } }
+    // Budops fork: an image span that already draws its block as the props say stays,
+    // so an edit elsewhere neither reflows nor repaints the picture.
+    val keptImageSpans = if (reuseImageSpans) reusableImageSpans(spannable, existingBlockSpans, blockRanges) else emptyMap()
     for (span in existingBlockSpans) {
+      if (span is InputImageSpan && keptImageSpans[spannable.getSpanStart(span)] === span) continue
       spannable.removeSpan(span)
     }
 
@@ -198,6 +217,13 @@ class InputFormatter(
         continue
       }
       val handler = blockHandlers[range.type] ?: continue
+      if (range.type == BlockType.IMAGE && range.start in keptImageSpans) continue
+      val spans =
+        when {
+          currentStyle != null -> handler.createSpans(range, currentStyle, bodyTextAttributes)
+          handler is ImageBlockHandler -> handler.createImageSpans(range)
+          else -> continue
+        }
 
       // Extend a zero-length anchor to cover the next character (usually '\n') so
       // the Layout gives the empty line the block's metrics. At the very end of
@@ -205,7 +231,7 @@ class InputFormatter(
       // cursor height for that edge case.
       val anchorEnd = if (isAnchor && range.start < spannable.length) range.start + 1 else range.end
       val flags = if (isAnchor) Spannable.SPAN_INCLUSIVE_INCLUSIVE else Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-      for (span in handler.createSpans(range, currentStyle, bodyTextAttributes)) {
+      for (span in spans) {
         // A LineHeightSpan (list-item spacing) must cover only the item's first
         // character so it spaces just the first visual line, not wrapped lines.
         val spanEnd =
@@ -221,15 +247,38 @@ class InputFormatter(
   }
 
   /**
+   * The image spans among [existing] that match their block, by start, at most one per
+   * block; duplicates and stale spans are left out (and so removed).
+   */
+  private fun reusableImageSpans(
+    spannable: Spannable,
+    existing: List<Any>,
+    blockRanges: List<BlockRange>,
+  ): Map<Int, InputImageSpan> {
+    val imageSpans = existing.filterIsInstance<InputImageSpan>()
+    if (imageSpans.isEmpty()) return emptyMap()
+    val images = blockRanges.filter { it.isImage }.associateBy { it.start }
+    val environment = imageEnvironment
+    val kept = HashMap<Int, InputImageSpan>()
+    for (span in imageSpans) {
+      val spanStart = spannable.getSpanStart(span)
+      val image = images[spanStart]?.image ?: continue
+      if (spannable.getSpanEnd(span) == spanStart + 1 && span.matches(image, environment)) kept.putIfAbsent(spanStart, span)
+    }
+    return kept
+  }
+
+  /**
    * Copy that keeps the current style and body text attributes after this
    * formatter changes them. Handlers are stateless, so only those are copied.
    * [bodyTextAttributes] is only ever replaced, never mutated, so sharing the
-   * instance is safe.
+   * instance is safe. So is [imageEnvironment] (budops fork).
    */
   internal fun copy(): InputFormatter =
     InputFormatter(displayDensity).also {
       it.style = style
       it.bodyTextAttributes = bodyTextAttributes
+      it.imageEnvironment = imageEnvironment
     }
 
   private data class SpanDescriptor(

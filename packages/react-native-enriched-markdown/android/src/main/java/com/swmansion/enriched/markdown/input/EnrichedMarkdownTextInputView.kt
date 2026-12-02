@@ -16,9 +16,12 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View.OnFocusChangeListener
+import android.view.ViewConfiguration
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.view.textclassifier.TextClassifier
 import androidx.appcompat.widget.AppCompatEditText
 import com.facebook.react.common.ReactConstants
 import com.facebook.react.uimanager.BackgroundStyleApplicator
@@ -35,6 +38,8 @@ import com.swmansion.enriched.markdown.input.editing.EditPhase
 import com.swmansion.enriched.markdown.input.editing.EditPipeline
 import com.swmansion.enriched.markdown.input.editing.EditPipelineHost
 import com.swmansion.enriched.markdown.input.editing.EditSession
+import com.swmansion.enriched.markdown.input.editing.ImageEditRules
+import com.swmansion.enriched.markdown.input.editing.ImageKeyAction
 import com.swmansion.enriched.markdown.input.editing.InputConnectionWrapper
 import com.swmansion.enriched.markdown.input.editing.LinkCoordinator
 import com.swmansion.enriched.markdown.input.editing.MarkdownEditableFactory
@@ -47,12 +52,16 @@ import com.swmansion.enriched.markdown.input.formatting.BlockStore
 import com.swmansion.enriched.markdown.input.formatting.FormattingStore
 import com.swmansion.enriched.markdown.input.formatting.InputFormatter
 import com.swmansion.enriched.markdown.input.formatting.InputParser
+import com.swmansion.enriched.markdown.input.images.InputImageController
+import com.swmansion.enriched.markdown.input.images.InputImageSpan
 import com.swmansion.enriched.markdown.input.layout.InputEventEmitter
 import com.swmansion.enriched.markdown.input.layout.InputLayoutManager
 import com.swmansion.enriched.markdown.input.layout.InputMeasurementStore
+import com.swmansion.enriched.markdown.input.model.BlockImage
 import com.swmansion.enriched.markdown.input.model.BlockRange
 import com.swmansion.enriched.markdown.input.model.BlockType
 import com.swmansion.enriched.markdown.input.model.FormattingRange
+import com.swmansion.enriched.markdown.input.model.IMAGE_CHAR
 import com.swmansion.enriched.markdown.input.model.InputFormatterStyle
 import com.swmansion.enriched.markdown.input.model.StyleType
 import com.swmansion.enriched.markdown.input.spans.applyBodyLineHeightSpan
@@ -102,6 +111,18 @@ class EnrichedMarkdownTextInputView(
 
   val contextMenu = InputContextMenu(this)
   val eventEmitter = InputEventEmitter(this)
+
+  // Budops fork: block images - their props, pictures and loading.
+  val imageController = InputImageController(this)
+
+  // The image start the selection outline was last drawn for (-1: none), and the tap
+  // that went down on an image (-1: none), with where and when it went down.
+  private var outlinedImageStart = -1
+  private var outlineRefreshPosted = false
+  private var imageTapStart = -1
+  private var imageTapDownX = 0f
+  private var imageTapDownY = 0f
+  private var imageTapDownTime = 0L
   private val autoLinkDetector = AutoLinkDetector(formattingStore)
   private val detectorPipeline = DetectorPipeline()
   private val mentionCoordinator = MentionCoordinator(formattingStore)
@@ -171,6 +192,7 @@ class EnrichedMarkdownTextInputView(
   private var styledHintLineHeight = Float.NaN
 
   init {
+    formatter.imageEnvironment = imageController.environment
     setupDetectorPipeline()
     prepareComponent()
     isComponentReady = true
@@ -258,6 +280,14 @@ class EnrichedMarkdownTextInputView(
       text?.replace(start, end, "\t")
       return true
     }
+    // Budops fork: next to a block image Backspace and Delete select it first.
+    if (keyCode == KeyEvent.KEYCODE_ENTER) moveCaretOffSelectedImage()
+    if (keyCode == KeyEvent.KEYCODE_DEL && handleImageBackspace()) {
+      return true
+    }
+    if (keyCode == KeyEvent.KEYCODE_FORWARD_DEL && handleImageDeleteForward()) {
+      return true
+    }
     if (keyCode == KeyEvent.KEYCODE_DEL && deleteLinkBeforeCursor()) {
       return true
     }
@@ -307,10 +337,14 @@ class EnrichedMarkdownTextInputView(
   override fun isLayoutRequested(): Boolean = false
 
   override fun onTouchEvent(ev: MotionEvent): Boolean {
-    when (ev.action) {
+    when (ev.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         detectScrollMovement = true
         parent?.requestDisallowInterceptTouchEvent(true)
+        imageTapStart = imageStartAt(ev.x, ev.y)
+        imageTapDownX = ev.x
+        imageTapDownY = ev.y
+        imageTapDownTime = ev.eventTime
       }
 
       MotionEvent.ACTION_MOVE -> {
@@ -322,9 +356,52 @@ class EnrichedMarkdownTextInputView(
           }
           detectScrollMovement = false
         }
+        if (imageTapStart >= 0 && movedBeyondTapSlop(ev)) imageTapStart = -1
+      }
+
+      MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+        imageTapStart = -1
       }
     }
-    return super.onTouchEvent(ev)
+    val handled = super.onTouchEvent(ev)
+    if (ev.actionMasked == MotionEvent.ACTION_UP) handleImageTapUp(ev)
+    return handled
+  }
+
+  // Budops fork: a tap on a block image selects it and reports it. Run after the
+  // framework placed the caret for the tap, so the selection replaces that caret.
+  private fun handleImageTapUp(ev: MotionEvent) {
+    val tapped = imageTapStart
+    imageTapStart = -1
+    if (tapped < 0 || movedBeyondTapSlop(ev)) return
+    if (ev.eventTime - imageTapDownTime >= ViewConfiguration.getLongPressTimeout()) return
+    if (imageStartAt(ev.x, ev.y) != tapped) return
+    post {
+      val block = text?.let { blockStore.imageAt(tapped, it) } ?: return@post
+      val image = block.image ?: return@post
+      setSelection(tapped, tapped + 1)
+      eventEmitter.emitImagePress(image.url, image.alt, tapped)
+    }
+  }
+
+  private fun movedBeyondTapSlop(ev: MotionEvent): Boolean {
+    val slop = ViewConfiguration.get(context).scaledTouchSlop
+    return kotlin.math.abs(ev.x - imageTapDownX) > slop || kotlin.math.abs(ev.y - imageTapDownY) > slop
+  }
+
+  /** The start of the block image drawn under the view point ([x], [y]), or -1. */
+  private fun imageStartAt(
+    x: Float,
+    y: Float,
+  ): Int {
+    val textLayout = layout ?: return -1
+    val editable = text ?: return -1
+    val layoutX = x - totalPaddingLeft + scrollX
+    val layoutY = y - totalPaddingTop + scrollY
+    if (layoutX < 0 || layoutX > textLayout.width || layoutY < 0 || layoutY > textLayout.height) return -1
+    val line = textLayout.getLineForVertical(layoutY.toInt())
+    val lineStart = textLayout.getLineStart(line)
+    return if (blockStore.isImageAt(lineStart, editable)) lineStart else -1
   }
 
   override fun performClick(): Boolean = super.performClick()
@@ -339,17 +416,24 @@ class EnrichedMarkdownTextInputView(
   // plain warning under our own tag), and return true so the long press counts as handled (else
   // View.CheckForLongPress leaves mHasPerformedLongPress unset and a spurious click fires on
   // ACTION_UP); the long press just skips the insertion UI on that frame instead of crashing.
-  override fun performLongClick(): Boolean =
-    try {
-      super.performLongClick()
-    } catch (e: NullPointerException) {
-      val top = e.stackTrace.firstOrNull()
-      if (top == null || !top.className.startsWith("android.widget.Editor") || top.methodName != "performLongClick") {
-        throw e
+  override fun performLongClick(): Boolean {
+    val handled =
+      try {
+        super.performLongClick()
+      } catch (e: NullPointerException) {
+        val top = e.stackTrace.firstOrNull()
+        if (top == null || !top.className.startsWith("android.widget.Editor") || top.methodName != "performLongClick") {
+          throw e
+        }
+        Log.w(TAG, "Absorbed framework NPE in performLongClick (issue #728)", e)
+        true
       }
-      Log.w(TAG, "Absorbed framework NPE in performLongClick (issue #728)", e)
-      true
-    }
+    // Budops fork: a long press on a block image selects the image (the framework would
+    // select the character next to it), so the selection menu's Cut and Copy take it.
+    val image = imageTapStart
+    if (image >= 0 && isImageAt(image)) setSelection(image, image + 1)
+    return handled
+  }
 
   // In auto-grow mode (scrollEnabled=false) TextView's internal bringPointIntoView
   // scrolls content before Fabric has resized the view, causing a visible flicker.
@@ -367,6 +451,18 @@ class EnrichedMarkdownTextInputView(
     super.scrollTo(x, if (textFitsMaxHeight) 0 else y)
   }
 
+  override fun onMeasure(
+    widthMeasureSpec: Int,
+    heightMeasureSpec: Int,
+  ) {
+    // Budops fork: block images take the text area's width; give them the new one before
+    // the layout is rebuilt for it.
+    if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+      syncImageWidth(MeasureSpec.getSize(widthMeasureSpec) - compoundPaddingLeft - compoundPaddingRight, reflow = false)
+    }
+    super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+  }
+
   override fun onLayout(
     changed: Boolean,
     left: Int,
@@ -376,6 +472,21 @@ class EnrichedMarkdownTextInputView(
   ) {
     super.onLayout(changed, left, top, right, bottom)
     InputMeasurementStore.onLaidOut(id, (bottom - top - paddingTop - paddingBottom).toFloat())
+    // Budops fork: a layout kept at another width (one that only grew) gets the images resized.
+    layout?.let { syncImageWidth(it.width, reflow = true) }
+  }
+
+  private fun syncImageWidth(
+    widthPx: Int,
+    reflow: Boolean,
+  ) {
+    if (widthPx <= 0 || widthPx == imageController.contentWidthPx) return
+    imageController.contentWidthPx = widthPx
+    val editable = text ?: return
+    for (span in editable.getSpans(0, editable.length, InputImageSpan::class.java)) {
+      span.layoutWidthPx = widthPx
+      if (reflow) resetSpan(editable, span)
+    }
   }
 
   override fun canScrollVertically(direction: Int): Boolean = scrollEnabled && super.canScrollVertically(direction)
@@ -443,6 +554,7 @@ class EnrichedMarkdownTextInputView(
     selEnd: Int,
   ) {
     super.onSelectionChanged(selStart, selEnd)
+    if (isComponentReady) scheduleImageOutlineRefresh()
     if (!isComponentReady || editSession.shouldSuppressTextWatcher) return
 
     if (!editSession.isTextChanging) {
@@ -563,6 +675,7 @@ class EnrichedMarkdownTextInputView(
     formatter.bodyTextAttributes = textAttributes.copy()
     formatter.applyFormatting(editable, formattingStore.allRanges)
     formatter.applyBlockFormatting(editable, blockStore.allRanges)
+    syncTextClassifierWithImages()
     applyBodyLineHeightSpan(editable, textAttributes)
     updateMinimumFontMetrics()
     updateStyledHint()
@@ -903,8 +1016,11 @@ class EnrichedMarkdownTextInputView(
    * line with the surrounding text. Callers decide separation by including (or
    * omitting) newlines in the string.
    */
-  fun pasteMarkdown(markdown: String) {
+  fun pasteMarkdown(rawMarkdown: String) {
     val editable = text ?: return
+    // Budops fork: a U+FFFC is only ever a block image's, made by the parser.
+    val markdown = rawMarkdown.replace(IMAGE_CHAR.toString(), "")
+    if (markdown.isEmpty() && rawMarkdown.isNotEmpty()) return
     val prefix = markdown.takeWhile { it == '\n' }
     val suffix = if (markdown.length > prefix.length) markdown.takeLastWhile { it == '\n' } else ""
     val core = markdown.substring(prefix.length, markdown.length - suffix.length)
@@ -912,8 +1028,17 @@ class EnrichedMarkdownTextInputView(
     val selStart = selectionStart.coerceIn(0, editable.length)
     val selEnd = selectionEnd.coerceIn(selStart, editable.length)
 
-    val plainText = prefix + parsed.plainText + suffix
-    val contentStart = selStart + prefix.length
+    val literal = prefix + parsed.plainText + suffix
+    // Budops fork: pasted text keeps block images - the pasted ones and those next to the
+    // selection - on lines of their own.
+    val pastedImageStarts = parsed.blockRanges.filter { it.isImage }.mapTo(HashSet()) { it.start + prefix.length }
+    val (lead, trail) =
+      ImageEditRules.insertionPadding(editable, selStart, selEnd, literal, { it in pastedImageStarts }) { isImageAt(it) }
+    val plainText = lead + literal + trail
+    val contentStart = selStart + lead.length + prefix.length
+    // The caret ends after the pasted text: above an image the paste landed in front of,
+    // or on the line under a pasted image that ends it.
+    val caretEnd = if (trail.isNotEmpty() && (literal.length - 1) !in pastedImageStarts) plainText.length - 1 else plainText.length
 
     replaceTextInRange(selStart, selEnd, plainText) { editable ->
       for (range in parsed.formattingRanges) {
@@ -922,9 +1047,9 @@ class EnrichedMarkdownTextInputView(
         )
       }
       for (block in parsed.blockRanges) {
-        blockStore.setBlock(block.type, block.level, block.start + contentStart, block.end + contentStart, editable)
+        blockStore.setBlock(block.type, block.level, block.start + contentStart, block.end + contentStart, editable, block.image)
       }
-      setSelection(selStart + plainText.length)
+      setSelection((selStart + caretEnd).coerceAtMost(editable.length))
       detectorPipeline.processTextChange(editable, editable.toString(), selStart, plainText.length)
     }
   }
@@ -1018,6 +1143,7 @@ class EnrichedMarkdownTextInputView(
     displayText: String,
     url: String,
   ) {
+    separateSelectionFromImages()
     val selStart = selectionStart
     val selEnd = selectionEnd
     val linkEnd = selStart + displayText.length
@@ -1052,6 +1178,7 @@ class EnrichedMarkdownTextInputView(
 
   fun startMention(indicator: String) {
     if (indicator.isEmpty() || !mentionCoordinator.containsIndicator(indicator)) return
+    separateSelectionFromImages()
     val selStart = selectionStart
     val selEnd = selectionEnd
 
@@ -1065,6 +1192,245 @@ class EnrichedMarkdownTextInputView(
     if (!linkCoordinator.removeLink(selectionStart, selectionEnd)) return
     applyFormattingAndEmit()
   }
+
+  // ── Budops fork: block images ─────────────────────────────────────────
+
+  /** Whether [position] holds a block image's character. */
+  fun isImageAt(position: Int): Boolean {
+    val editable = text ?: return false
+    return blockStore.isImageAt(position, editable)
+  }
+
+  /** The block image the selection is exactly on, or null. */
+  fun selectedImage(): BlockRange? {
+    val editable = text ?: return null
+    val start = minOf(selectionStart, selectionEnd)
+    val end = maxOf(selectionStart, selectionEnd)
+    if (end != start + 1) return null
+    return blockStore.imageAt(start, editable)
+  }
+
+  /**
+   * Inserts a block image at the selection, replacing it, always on a line of its own
+   * (splitting the line when the caret is inside text); the caret lands at the start of
+   * the line under it. Over exactly one selected image it replaces that image's url and
+   * alt (a new caption), keeping it selected.
+   */
+  fun insertImage(
+    url: String,
+    alt: String,
+  ) {
+    val editable = text ?: return
+    // A composition the keyboard still holds would be committed again around the
+    // image (doubled letters); end it before the text changes under it.
+    BaseInputConnection.removeComposingSpans(editable)
+    val image = BlockImage(url, alt)
+    val selected = selectedImage()
+    if (selected != null) {
+      blockStore.setBlock(BlockType.IMAGE, 0, selected.start, selected.end, editable, image)
+      lastProcessedText = editable.toString()
+      applyFormattingAndEmit()
+      inputMethodManager?.restartInput(this)
+      return
+    }
+    val selStart = minOf(selectionStart, selectionEnd).coerceIn(0, editable.length)
+    val selEnd = maxOf(selectionStart, selectionEnd).coerceIn(selStart, editable.length)
+    val insertion = ImageEditRules.insertion(editable, selStart, selEnd)
+    val imageAt = selStart + insertion.imageOffset
+    replaceTextInRange(selStart, selEnd, insertion.insertedText) { ed ->
+      blockStore.setBlock(BlockType.IMAGE, 0, imageAt, imageAt + 1, ed, image)
+      setSelection((selStart + insertion.caretOffset).coerceAtMost(ed.length))
+    }
+    inputMethodManager?.restartInput(this)
+  }
+
+  /** Deletes the selected block image with its line; does nothing without one. */
+  fun removeImage() {
+    val selected = selectedImage() ?: return
+    text?.let { BaseInputConnection.removeComposingSpans(it) }
+    deleteImageWithLine(selected.start)
+    inputMethodManager?.restartInput(this)
+  }
+
+  /** Deletes the block image at [at] with its line, the caret at where the line was. */
+  fun deleteImageWithLine(at: Int) {
+    val editable = text ?: return
+    if (!isImageAt(at)) return
+    val (start, end) = ImageEditRules.lineDeletion(editable, at)
+    replaceTextInRange(start, end, "") { ed -> setSelection(start.coerceAtMost(ed.length)) }
+  }
+
+  /**
+   * Enter with a block image selected opens a line under the image instead of replacing
+   * the image with a line break (a tap selects an image, so it is selected often).
+   */
+  fun moveCaretOffSelectedImage() {
+    val image = selectedImage() ?: return
+    setSelection(image.start + 1)
+  }
+
+  /**
+   * Backspace next to a block image: selects it first, deletes a selected one with its
+   * line, drops an empty line above it, or steps over the line break above it. True when
+   * it took the key.
+   */
+  fun handleImageBackspace(): Boolean {
+    val editable = text ?: return false
+    val start = minOf(selectionStart, selectionEnd)
+    val end = maxOf(selectionStart, selectionEnd)
+    if (start < 0) return false
+    if (start != end) {
+      if (end == start + 1 && isImageAt(start)) {
+        deleteImageWithLine(start)
+        return true
+      }
+      return false
+    }
+    return runImageKeyAction(ImageEditRules.backspace(editable, start) { isImageAt(it) })
+  }
+
+  /** The mirror of [handleImageBackspace] for Delete. */
+  fun handleImageDeleteForward(): Boolean {
+    val editable = text ?: return false
+    val start = minOf(selectionStart, selectionEnd)
+    val end = maxOf(selectionStart, selectionEnd)
+    if (start < 0) return false
+    if (start != end) {
+      if (end == start + 1 && isImageAt(start)) {
+        deleteImageWithLine(start)
+        return true
+      }
+      return false
+    }
+    return runImageKeyAction(ImageEditRules.deleteForward(editable, start) { isImageAt(it) })
+  }
+
+  private fun runImageKeyAction(action: ImageKeyAction?): Boolean {
+    when (action) {
+      null -> {
+        return false
+      }
+
+      is ImageKeyAction.Select -> {
+        setSelection(action.start, action.start + 1)
+      }
+
+      is ImageKeyAction.Move -> {
+        setSelection(action.to)
+      }
+
+      is ImageKeyAction.Delete -> {
+        replaceTextInRange(action.start, action.end, "") { setSelection(action.start) }
+      }
+    }
+    return true
+  }
+
+  /**
+   * Before a command puts text at the selection (a link, a mention), a line break keeps
+   * it off an adjacent block image's line.
+   */
+  private fun separateSelectionFromImages() {
+    val editable = text ?: return
+    val start = minOf(selectionStart, selectionEnd)
+    val end = maxOf(selectionStart, selectionEnd)
+    if (start < 0) return
+    if (end < editable.length && isImageAt(end)) {
+      replaceTextInRange(end, end, "\n") { setSelection(start, end) }
+    }
+    if (start > 0 && isImageAt(start - 1)) {
+      replaceTextInRange(start, start, "\n") { setSelection(start + 1, end + 1) }
+    }
+  }
+
+  /** A block image's picture for [uri] arrived (or changed): resize and redraw its images. */
+  fun onImagePictureChanged(uri: String) {
+    val editable = text ?: return
+    var found = false
+    for (span in editable.getSpans(0, editable.length, InputImageSpan::class.java)) {
+      if (span.uri != uri) continue
+      resetSpan(editable, span)
+      found = true
+    }
+    if (found) layoutManager.invalidateLayout()
+  }
+
+  /** New image props: remake only the image spans they change, then load new pictures. */
+  private fun applyImageProps() {
+    formatter.imageEnvironment = imageController.environment
+    val editable = text
+    val images = blockStore.allRanges.filter { it.isImage }
+    if (editable != null && images.isNotEmpty()) {
+      // Scoped to each image line: other blocks keep their spans, and an image whose
+      // source, caption and style did not change keeps its span too.
+      for (image in images) {
+        formatter.applyBlockFormatting(editable, blockStore.allRanges, image.start, image.end)
+      }
+      layoutManager.invalidateLayout()
+    }
+    imageController.loadMissing()
+  }
+
+  // Setting a span again over its own range makes the layout measure and draw it anew.
+  private fun resetSpan(
+    editable: Editable,
+    span: Any,
+  ) {
+    val start = editable.getSpanStart(span)
+    if (start < 0) return
+    editable.setSpan(span, start, editable.getSpanEnd(span), editable.getSpanFlags(span))
+  }
+
+  // The outline of a selected image is drawn by its span; the layout keeps a drawn line
+  // until its spans change, so the images losing or gaining the selection are set again.
+  // Posted: the selection can change in the middle of the framework's own touch handling.
+  private fun scheduleImageOutlineRefresh() {
+    if (outlineRefreshPosted) return
+    val selected = selectedImage()?.start ?: -1
+    if (selected == outlinedImageStart) return
+    outlineRefreshPosted = true
+    post {
+      outlineRefreshPosted = false
+      val editable = text ?: return@post
+      val now = selectedImage()?.start ?: -1
+      if (now == outlinedImageStart) return@post
+      for (at in intArrayOf(outlinedImageStart, now)) {
+        if (at < 0 || at >= editable.length) continue
+        editable.getSpans(at, at + 1, InputImageSpan::class.java).forEach { resetSpan(editable, it) }
+      }
+      outlinedImageStart = now
+      hideSelectionHighlight(now >= 0)
+    }
+  }
+
+  // A selected image shows its outline; the selection highlight would fill its whole line
+  // around the picture, so it is hidden while the selection is exactly an image.
+  private val defaultHighlightColor = highlightColor
+  private var userHighlightColor: Int? = null
+  private var selectionHighlightHidden = false
+
+  override fun setHighlightColor(color: Int) {
+    userHighlightColor = color
+    if (!selectionHighlightHidden) super.setHighlightColor(color)
+  }
+
+  private fun hideSelectionHighlight(hide: Boolean) {
+    if (hide == selectionHighlightHidden) return
+    selectionHighlightHidden = hide
+    super.setHighlightColor(if (hide) Color.TRANSPARENT else userHighlightColor ?: defaultHighlightColor)
+  }
+
+  // Smart text selection crashes next to a ReplacementSpan (see setupAsMarkdownTextView);
+  // it is turned off while the text holds images.
+  private fun syncTextClassifierWithImages() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val hasImages = blockStore.allRanges.any { it.isImage }
+    if (hasImages == textClassifierDisabledForImages) return
+    textClassifierDisabledForImages = hasImages
+    setTextClassifier(if (hasImages) TextClassifier.NO_OP else null)
+  }
+
+  private var textClassifierDisabledForImages = false
 
   fun deleteLinkBeforeCursor(): Boolean {
     val cursorStart = selectionStart
@@ -1234,6 +1600,8 @@ class EnrichedMarkdownTextInputView(
 
   /** Called after props updates */
   fun afterUpdateTransaction() {
+    // Budops fork: image props first, so a formatting pass below draws with them.
+    if (imageController.commit()) applyImageProps()
     val typefaceChanged = updateTypeface()
     // Props that affect formatting only mark it dirty, so a transaction that
     // changes several of them restamps spans and re-measures once.

@@ -19,7 +19,21 @@ class OnChangeStateEvent(
   private val unorderedListDepth: Int,
   private val isOrderedList: Boolean,
   private val orderedListDepth: Int,
+  // Budops fork: the block image the selection is exactly on.
+  private val image: ImageState = ImageState.NONE,
 ) : Event<OnChangeStateEvent>(surfaceId, viewId) {
+  /** Budops fork: `start` is -1 and the strings empty when no image is selected. */
+  data class ImageState(
+    val isActive: Boolean,
+    val url: String,
+    val alt: String,
+    val start: Int,
+  ) {
+    companion object {
+      val NONE = ImageState(false, "", "", -1)
+    }
+  }
+
   override fun getEventName(): String = EVENT_NAME
 
   override fun getEventData(): WritableMap =
@@ -70,6 +84,15 @@ class OnChangeStateEvent(
         Arguments.createMap().apply {
           putBoolean("isActive", isOrderedList)
           putInt("depth", orderedListDepth)
+        },
+      )
+      putMap(
+        "image",
+        Arguments.createMap().apply {
+          putBoolean("isActive", image.isActive)
+          putString("url", image.url)
+          putString("alt", image.alt)
+          putInt("start", image.start)
         },
       )
     }

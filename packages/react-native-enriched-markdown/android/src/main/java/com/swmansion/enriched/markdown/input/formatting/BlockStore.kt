@@ -1,7 +1,9 @@
 package com.swmansion.enriched.markdown.input.formatting
 
+import com.swmansion.enriched.markdown.input.model.BlockImage
 import com.swmansion.enriched.markdown.input.model.BlockRange
 import com.swmansion.enriched.markdown.input.model.BlockType
+import com.swmansion.enriched.markdown.input.model.IMAGE_CHAR
 import com.swmansion.enriched.markdown.input.model.MAX_LIST_DEPTH
 import java.util.Collections
 
@@ -39,6 +41,30 @@ class BlockStore {
   }
 
   /**
+   * Budops fork: whether [position] holds a block image's character - the start of an
+   * [BlockType.IMAGE] block carrying its payload, with U+FFFC at that position of [text].
+   */
+  fun isImageAt(
+    position: Int,
+    text: CharSequence,
+  ): Boolean {
+    if (position < 0 || position >= text.length || text[position] != IMAGE_CHAR) return false
+    return blockStartingAt(position)?.isImage == true
+  }
+
+  /** Budops fork: the block image starting at [position], or null (see [isImageAt]). */
+  fun imageAt(
+    position: Int,
+    text: CharSequence,
+  ): BlockRange? = if (isImageAt(position, text)) blockStartingAt(position) else null
+
+  /** Budops fork: whether a block image starts within `[start, end)`, read before an edit adjusts the store. */
+  fun containsImageStart(
+    start: Int,
+    end: Int,
+  ): Boolean = ranges.any { it.isImage && it.start >= start && it.start < end }
+
+  /**
    * Incoming ranges are trusted to be non-overlapping and line-scoped — the
    * parser owns that invariant (md4c block structure never overlaps at the same
    * nesting level, and nested containers are not yet mapped). Revisit
@@ -65,14 +91,22 @@ class BlockStore {
     paragraphStart: Int,
     paragraphEnd: Int,
     text: CharSequence,
+    image: BlockImage? = null,
   ) {
     val (start, end) = paragraphBounds(paragraphStart, paragraphEnd, text)
+    if (type == BlockType.IMAGE) {
+      // Budops fork: a block image needs its line to hold exactly its character.
+      if (image == null || end != start + 1 || text[start] != IMAGE_CHAR) return
+    } else if (ranges.any { it.type == BlockType.IMAGE && it.start == start }) {
+      // Budops fork: a block image is its line; heading and list toggles pass over it.
+      return
+    }
     removeBlocksOverlapping(start, end)
     // An anchored block (heading, list item) on an empty line is kept as a zero-length
     // anchor (see adjustForEdit); other blocks need real content.
     if (end < start || (end == start && type !in BlockType.ANCHORED)) return
 
-    val block = BlockRange(type, start, end, level)
+    val block = BlockRange(type, start, end, level, image = if (type == BlockType.IMAGE) image else null)
     ranges.add(sortedInsertionIndex(ranges, start), block)
   }
 
@@ -86,7 +120,9 @@ class BlockStore {
     text: CharSequence,
   ) {
     val (start, end) = paragraphBounds(paragraphStart, paragraphEnd, text)
-    removeBlocksOverlapping(start, end)
+    // Budops fork: toggling a heading or list off leaves block images alone; an image
+    // goes only with its character.
+    removeBlocksOverlapping(start, end, keepImages = true)
   }
 
   /**
@@ -116,13 +152,16 @@ class BlockStore {
         it.type in BlockType.ANCHORED && it.start >= editLocation && it.end == deleteEnd
       }
 
+    // Budops fork: a block image is its one character. Text typed or Entered in front of
+    // it never joins it (it would take the image's line), and text typed over it
+    // replaces it rather than inheriting the block.
     RangeEditAdjustment.adjustForEdit(
       ranges,
       editLocation,
       deletedLength,
       insertedLength,
-      inheritsReplacementAtStart = { true },
-      growsAtStartOnInsert = { true },
+      inheritsReplacementAtStart = { it.type != BlockType.IMAGE },
+      growsAtStartOnInsert = { it.type != BlockType.IMAGE },
     )
 
     for (anchor in anchors) {
@@ -181,7 +220,13 @@ class BlockStore {
       val range = iterator.next()
       val (lineStart, lineEnd) = paragraphBounds(range.start, range.start, text)
       val isEmptyLine = lineEnd == lineStart
-      if ((isEmptyLine && range.type !in BlockType.ANCHORED) || lineStart <= previousEnd) {
+      // Budops fork: a block image lives only on a line holding exactly its character;
+      // the edit rules keep text off that line, so this only drops a block whose
+      // character went.
+      val brokenImage =
+        range.type == BlockType.IMAGE &&
+          (range.image == null || lineEnd != lineStart + 1 || text[lineStart] != IMAGE_CHAR)
+      if ((isEmptyLine && range.type !in BlockType.ANCHORED) || lineStart <= previousEnd || brokenImage) {
         // Dedup: drop a range that resolves to an already-claimed paragraph. This is
         // a legitimate self-heal path (a heading anchor and the block it merges into
         // can briefly share a start after a line-join), so it is deliberately silent.
@@ -242,8 +287,12 @@ class BlockStore {
   private fun removeBlocksOverlapping(
     start: Int,
     end: Int,
+    keepImages: Boolean = false,
   ) {
-    ranges.removeAll { (it.end > start && it.start < end) || (it.length == 0 && it.start in start..end) }
+    ranges.removeAll {
+      !(keepImages && it.type == BlockType.IMAGE) &&
+        ((it.end > start && it.start < end) || (it.length == 0 && it.start in start..end))
+    }
   }
 
   /** Expands a selection to cover whole lines (line-scoped block boundaries). */

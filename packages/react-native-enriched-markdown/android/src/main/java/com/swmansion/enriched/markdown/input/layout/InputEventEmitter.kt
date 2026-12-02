@@ -12,6 +12,8 @@ import com.swmansion.enriched.markdown.input.events.OnChangeStateEvent
 import com.swmansion.enriched.markdown.input.events.OnChangeTextEvent
 import com.swmansion.enriched.markdown.input.events.OnContextMenuItemPressEvent
 import com.swmansion.enriched.markdown.input.events.OnEndMentionEvent
+import com.swmansion.enriched.markdown.input.events.OnImageErrorEvent
+import com.swmansion.enriched.markdown.input.events.OnImagePressEvent
 import com.swmansion.enriched.markdown.input.events.OnInputBlurEvent
 import com.swmansion.enriched.markdown.input.events.OnInputFocusEvent
 import com.swmansion.enriched.markdown.input.events.OnInputKeyPressEvent
@@ -32,6 +34,7 @@ class InputEventEmitter(
   private var prevHeadingLevel: Int = 0
   private var prevUnorderedList: Pair<Boolean, Int> = false to 0
   private var prevOrderedList: Pair<Boolean, Int> = false to 0
+  private var prevImage: OnChangeStateEvent.ImageState = OnChangeStateEvent.ImageState.NONE
   private var prevCaretRect: CaretRect? = null
 
   fun emitChangeText() {
@@ -62,9 +65,14 @@ class InputEventEmitter(
     val headingLevel = view.headingLevelAtCursor()
     val unorderedList = view.listStateAtCursor(BlockType.UNORDERED_LIST_ITEM)
     val orderedList = view.listStateAtCursor(BlockType.ORDERED_LIST_ITEM)
+    val image =
+      view.selectedImage()?.let { block ->
+        val payload = block.image ?: return@let null
+        OnChangeStateEvent.ImageState(true, payload.url, payload.alt, block.start)
+      } ?: OnChangeStateEvent.ImageState.NONE
 
     if (current == prevState && headingLevel == prevHeadingLevel && unorderedList == prevUnorderedList &&
-      orderedList == prevOrderedList && link == prevLink
+      orderedList == prevOrderedList && link == prevLink && image == prevImage
     ) {
       return
     }
@@ -73,6 +81,7 @@ class InputEventEmitter(
     prevHeadingLevel = headingLevel
     prevUnorderedList = unorderedList
     prevOrderedList = orderedList
+    prevImage = image
 
     dispatch(
       OnChangeStateEvent(
@@ -90,8 +99,23 @@ class InputEventEmitter(
         unorderedList.second,
         orderedList.first,
         orderedList.second,
+        image,
       ),
     )
+  }
+
+  /** Budops fork: a tap on a block image. */
+  fun emitImagePress(
+    url: String,
+    alt: String,
+    start: Int,
+  ) {
+    dispatch(OnImagePressEvent(surfaceId(), view.id, url, alt, start))
+  }
+
+  /** Budops fork: a block image's picture failed to load. */
+  fun emitImageError(url: String) {
+    dispatch(OnImageErrorEvent(surfaceId(), view.id, url))
   }
 
   fun emitKeyPress(key: String) {
