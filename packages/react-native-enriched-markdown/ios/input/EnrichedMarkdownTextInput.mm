@@ -1522,7 +1522,23 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 
 - (void)handleCommand:(const NSString *)commandName args:(const NSArray *)args
 {
+#if !TARGET_OS_OSX
+  // BUDOPS patch (055): a command changes the text or the selection in code, which the keyboard does not see by
+  // itself. Without textWillChange/textDidChange it keeps the word it was building (e.g. a typed `#la` replaced by a
+  // picked tag), joins the next words to it and a later autocorrection replaces that whole run with one word, so
+  // typed words vanish. Telling the keyboard makes it read the text again. Focus, blur and reads change nothing.
+  static NSSet<NSString *> *readOnly = [NSSet setWithArray:@[
+    @"focus", @"blur", @"copyToClipboard", @"requestMarkdown", @"requestCaretRect"
+  ]];
+  id<UITextInputDelegate> keyboard = [readOnly containsObject:(NSString *)commandName] ? nil : _textView.inputDelegate;
+  [keyboard selectionWillChange:_textView];
+  [keyboard textWillChange:_textView];
+#endif
   RCTEnrichedMarkdownTextInputHandleCommand(self, commandName, args);
+#if !TARGET_OS_OSX
+  [keyboard textDidChange:_textView];
+  [keyboard selectionDidChange:_textView];
+#endif
 }
 
 #pragma mark - ENRMInputEventEmitterDataSource
