@@ -21,7 +21,13 @@ typedef NS_ENUM(NSInteger, ENRMInputBlockType) {
   ENRMInputBlockTypeHeading6 = 6,
   ENRMInputBlockTypeUnorderedListItem = 7,
   ENRMInputBlockTypeOrderedListItem = 8,
+  // Budops fork: a block image - a line holding exactly one U+FFFC, which
+  // stands for `![alt](url)`; the url and alt ride in ENRMBlockRange.
+  ENRMInputBlockTypeImage = 9,
 };
+
+/// Budops fork: the character a block image occupies, alone on its line.
+static const unichar kENRMImageCharacter = 0xFFFC;
 
 /// Whether the type is a list item (nesting depth rides in the range's level).
 static inline BOOL ENRMBlockTypeIsListItem(ENRMInputBlockType type)

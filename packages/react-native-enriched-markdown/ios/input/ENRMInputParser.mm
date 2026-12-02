@@ -15,6 +15,19 @@
 @implementation ENRMParseResult
 @end
 
+// Budops fork: a block image found in the raw Markdown.
+@interface ENRMRawBlockImage : NSObject
+/// The image's raw line (spaces included), without its line ending.
+@property (nonatomic, assign) NSRange lineRange;
+/// The image's closing ")": the one character of the line that stays.
+@property (nonatomic, assign) NSUInteger survivor;
+@property (nonatomic, copy) NSString *url;
+@property (nonatomic, copy) NSString *alt;
+@end
+
+@implementation ENRMRawBlockImage
+@end
+
 namespace {
 
 static const size_t kByteOffsetUnset = SIZE_MAX;
@@ -97,6 +110,25 @@ struct BlockInfo {
   size_t contentEndByteOffset = kByteOffsetUnset;
 };
 
+// Budops fork: an image span (`![alt](url)`) md4c reported. md4c emits no
+// offsets for spans, so a byte inside the image's own syntax (its first alt
+// text byte, else its url when md4c points into the buffer) anchors it to its
+// line; whether it stands alone on that line is decided from the callbacks
+// around it (see onEnterSpan / settlePendingImage).
+struct ImageSpanInfo {
+  std::string src;
+  std::string alt;
+  // The first alt text byte; the url's when the alt is empty (a reference
+  // image's url points at its definition, so the alt comes first).
+  size_t altByteOffset = kByteOffsetUnset;
+  size_t srcByteOffset = kByteOffsetUnset;
+  // Could still be a block image: first on its line, outside styles, in a
+  // paragraph (or a later line of a list item), no title, one-line alt.
+  bool candidate = false;
+  // Nothing but a line break or the end of its block follows it.
+  bool confirmed = false;
+};
+
 struct ParseContext {
   const char *buffer;
   size_t bufferLength;
@@ -114,7 +146,44 @@ struct ParseContext {
   // the stack size - 1 and its type the innermost container's; md4c carries no
   // per-item depth, so both derive from the open UL/OL ancestors.
   std::vector<bool> listContainerStack;
+
+  // Budops fork: block image detection. md4c joins lines separated by one
+  // newline into one paragraph, so "text\n![a](u)\ntext" is one paragraph with
+  // the image between two soft breaks; the image counts as a block when it is
+  // the only thing on its line.
+  std::vector<ImageSpanInfo> images;
+  std::vector<ENRMRKD_BLOCKTYPE> md4cBlockStack;
+  int imageDepth = 0;
+  size_t openImage = SIZE_MAX;
+  // An image that just closed, waiting for what follows it.
+  size_t pendingImage = SIZE_MAX;
+  // No inline content yet on the current line of the current block.
+  bool atLineStart = true;
+  // The innermost block has had inline content.
+  bool blockHasInline = false;
+  int listItemDepth = 0;
 };
+
+// Budops fork: decides the image waiting for what follows it - a line break or
+// the end of its block (`followedByBreak`) keeps it a block image candidate;
+// anything else on its line makes it an inline image.
+static void settlePendingImage(ParseContext *context, bool followedByBreak)
+{
+  if (context->pendingImage == SIZE_MAX) {
+    return;
+  }
+  ImageSpanInfo &image = context->images[context->pendingImage];
+  image.confirmed = followedByBreak && image.candidate;
+  context->pendingImage = SIZE_MAX;
+}
+
+static std::string attributeText(const ENRMRKD_ATTRIBUTE &attribute)
+{
+  if (!attribute.text || attribute.size == 0) {
+    return {};
+  }
+  return std::string(attribute.text, attribute.size);
+}
 
 static std::vector<NSUInteger> buildByteToUTF16Map(const char *utf8, size_t byteLength)
 {
@@ -182,6 +251,14 @@ static int onEnterBlock(ENRMRKD_BLOCKTYPE blockType, void *detail, void *userdat
 {
   auto *context = static_cast<ParseContext *>(userdata);
 
+  settlePendingImage(context, true);
+  context->md4cBlockStack.push_back(blockType);
+  context->atLineStart = true;
+  context->blockHasInline = false;
+  if (blockType == ENRMRKD_BLOCK_LI) {
+    context->listItemDepth++;
+  }
+
   // List nesting is tracked by the container stack, not stored as its own
   // block: the UL/OL container only frames the items that read it.
   if (blockType == ENRMRKD_BLOCK_UL || blockType == ENRMRKD_BLOCK_OL) {
@@ -224,6 +301,16 @@ static int onLeaveBlock(ENRMRKD_BLOCKTYPE blockType, void *, void *userdata)
 {
   auto *context = static_cast<ParseContext *>(userdata);
 
+  settlePendingImage(context, true);
+  if (!context->md4cBlockStack.empty()) {
+    context->md4cBlockStack.pop_back();
+  }
+  if (blockType == ENRMRKD_BLOCK_LI && context->listItemDepth > 0) {
+    context->listItemDepth--;
+  }
+  context->atLineStart = true;
+  context->blockHasInline = true;
+
   if (blockType == ENRMRKD_BLOCK_UL || blockType == ENRMRKD_BLOCK_OL) {
     if (!context->listContainerStack.empty()) {
       context->listContainerStack.pop_back();
@@ -257,12 +344,49 @@ static int onLeaveBlock(ENRMRKD_BLOCKTYPE blockType, void *, void *userdata)
 
 static int onEnterSpan(ENRMRKD_SPANTYPE spanType, void *detail, void *userdata)
 {
+  auto *context = static_cast<ParseContext *>(userdata);
+
+  // Budops fork: block image detection. Spans inside an image's alt text do
+  // not change where the image stands on its line.
+  if (spanType == ENRMRKD_SPAN_IMG) {
+    if (context->imageDepth == 0) {
+      settlePendingImage(context, false);
+      ImageSpanInfo image;
+      ENRMRKD_BLOCKTYPE parent = context->md4cBlockStack.empty() ? ENRMRKD_BLOCK_DOC : context->md4cBlockStack.back();
+      bool title = false;
+      if (detail) {
+        auto *imageDetail = static_cast<ENRMRKD_SPAN_IMG_DETAIL *>(detail);
+        image.src = attributeText(imageDetail->src);
+        title = imageDetail->title.size > 0;
+        const char *src = imageDetail->src.text;
+        if (src && src >= context->buffer && src < context->buffer + context->bufferLength) {
+          image.srcByteOffset = src - context->buffer;
+        }
+      }
+      // Under a list item only on a later line - a lazy continuation, which is
+      // how an image line written after an item reads back - never on the
+      // item's own first line.
+      bool firstInListItem = context->listItemDepth > 0 && !context->blockHasInline;
+      image.candidate = context->atLineStart && context->openStack.empty() && !title && !firstInListItem &&
+                        (parent == ENRMRKD_BLOCK_P || parent == ENRMRKD_BLOCK_LI);
+      context->images.push_back(image);
+      context->openImage = context->images.size() - 1;
+      context->atLineStart = false;
+      context->blockHasInline = true;
+    }
+    context->imageDepth++;
+    return 0;
+  }
+  if (context->imageDepth == 0) {
+    settlePendingImage(context, false);
+    context->atLineStart = false;
+    context->blockHasInline = true;
+  }
+
   ENRMInputStyleType styleType;
   if (!isSupportedSpan(spanType, styleType)) {
     return 0;
   }
-
-  auto *context = static_cast<ParseContext *>(userdata);
   InlineSpanInfo spanInfo;
   spanInfo.type = styleType;
   spanInfo.openingDelimiterByteOffset = context->lastTextEnd;
@@ -280,12 +404,26 @@ static int onEnterSpan(ENRMRKD_SPANTYPE spanType, void *detail, void *userdata)
 
 static int onLeaveSpan(ENRMRKD_SPANTYPE spanType, void *, void *userdata)
 {
+  auto *context = static_cast<ParseContext *>(userdata);
+
+  // Budops fork: an image that closes waits for what follows it.
+  if (spanType == ENRMRKD_SPAN_IMG) {
+    if (context->imageDepth > 0 && --context->imageDepth == 0) {
+      context->pendingImage = context->openImage;
+      context->openImage = SIZE_MAX;
+    }
+    return 0;
+  }
+  if (context->imageDepth == 0) {
+    settlePendingImage(context, false);
+    context->atLineStart = false;
+  }
+
   ENRMInputStyleType styleType;
   if (!isSupportedSpan(spanType, styleType)) {
     return 0;
   }
 
-  auto *context = static_cast<ParseContext *>(userdata);
   if (context->openStack.empty()) {
     return 0;
   }
@@ -295,12 +433,32 @@ static int onLeaveSpan(ENRMRKD_SPANTYPE spanType, void *, void *userdata)
   return 0;
 }
 
-static int onText(ENRMRKD_TEXTTYPE, const ENRMRKD_CHAR *text, ENRMRKD_SIZE size, void *userdata)
+static int onText(ENRMRKD_TEXTTYPE textType, const ENRMRKD_CHAR *text, ENRMRKD_SIZE size, void *userdata)
 {
   if (!text || size == 0) {
     return 0;
   }
   auto *context = static_cast<ParseContext *>(userdata);
+  bool lineBreak = textType == ENRMRKD_TEXT_SOFTBR || textType == ENRMRKD_TEXT_BR;
+
+  // Budops fork: block image detection, before the out-of-buffer early return
+  // below (md4c reports line breaks with a pointer outside the buffer).
+  if (context->imageDepth > 0 && context->openImage != SIZE_MAX) {
+    ImageSpanInfo &image = context->images[context->openImage];
+    if (lineBreak) {
+      image.candidate = false; // an alt running over two lines
+    } else {
+      image.alt.append(text, size);
+      if (image.altByteOffset == kByteOffsetUnset && text >= context->buffer &&
+          text < context->buffer + context->bufferLength) {
+        image.altByteOffset = text - context->buffer;
+      }
+    }
+  } else if (context->imageDepth == 0) {
+    settlePendingImage(context, lineBreak);
+    context->atLineStart = lineBreak;
+    context->blockHasInline = true;
+  }
 
   // md4c passes pointers outside the input buffer for synthetic tokens
   // (e.g. ENRMRKD_TEXT_SOFTBR, ENRMRKD_TEXT_BR use a string literal "\n").
@@ -464,6 +622,74 @@ static NSArray<ENRMBlockRange *> *blockRangesFromContext(const ParseContext &con
   return results;
 }
 
+static NSString *stringFromUTF8(const std::string &value)
+{
+  return [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding];
+}
+
+static BOOL isLineSpace(unichar character)
+{
+  return character == ' ' || character == '\t';
+}
+
+// Budops fork: the block images of a completed parse, each with its raw line
+// (spaces and tabs trimmed from both ends). The line must start with "![" and
+// end with ")": a reference image ("![a][r]") is left as it was in 1.2.0.
+static NSArray<ENRMRawBlockImage *> *blockImagesFromContext(const ParseContext &context,
+                                                            const std::vector<NSUInteger> &byteMap, NSString *markdown)
+{
+  NSMutableArray<ENRMRawBlockImage *> *results = [NSMutableArray array];
+  NSUInteger rawLength = markdown.length;
+  NSInteger previousLineEnd = -1;
+  for (const auto &image : context.images) {
+    size_t anchorByte = image.altByteOffset != kByteOffsetUnset ? image.altByteOffset : image.srcByteOffset;
+    if (!image.confirmed || anchorByte == kByteOffsetUnset || anchorByte >= context.originalLength) {
+      continue;
+    }
+    NSUInteger anchor = mapByteOffset(byteMap, anchorByte, context.bufferLength);
+    if (anchor >= rawLength) {
+      continue;
+    }
+    NSUInteger lineStart = anchor;
+    while (lineStart > 0 && [markdown characterAtIndex:lineStart - 1] != '\n') {
+      lineStart--;
+    }
+    NSUInteger rawLineEnd = anchor;
+    while (rawLineEnd < rawLength && [markdown characterAtIndex:rawLineEnd] != '\n') {
+      rawLineEnd++;
+    }
+    while (rawLineEnd > lineStart && [markdown characterAtIndex:rawLineEnd - 1] == '\r') {
+      rawLineEnd--;
+    }
+    NSUInteger lineEnd = rawLineEnd;
+    while (lineEnd > lineStart && isLineSpace([markdown characterAtIndex:lineEnd - 1])) {
+      lineEnd--;
+    }
+    NSUInteger contentStart = lineStart;
+    while (contentStart < lineEnd && isLineSpace([markdown characterAtIndex:contentStart])) {
+      contentStart++;
+    }
+    if (lineEnd < contentStart + 5 || (NSInteger)lineStart <= previousLineEnd ||
+        [markdown characterAtIndex:contentStart] != '!' || [markdown characterAtIndex:contentStart + 1] != '[' ||
+        [markdown characterAtIndex:lineEnd - 1] != ')') {
+      continue;
+    }
+    NSString *url = stringFromUTF8(image.src);
+    if (url == nil) {
+      continue;
+    }
+    ENRMRawBlockImage *result = [[ENRMRawBlockImage alloc] init];
+    // The whole raw line, spaces at both ends included: they go with the syntax.
+    result.lineRange = NSMakeRange(lineStart, rawLineEnd - lineStart);
+    result.survivor = lineEnd - 1;
+    result.url = url;
+    result.alt = stringFromUTF8(image.alt) ?: @"";
+    [results addObject:result];
+    previousLineEnd = (NSInteger)rawLineEnd;
+  }
+  return results;
+}
+
 } // namespace
 
 @implementation ENRMInputParser
@@ -483,9 +709,13 @@ static NSArray<ENRMBlockRange *> *blockRangesFromContext(const ParseContext &con
   return styledRangesFromContext(context, byteMap);
 }
 
-- (ENRMParseResult *)parseToPlainTextAndRanges:(NSString *)markdown
+- (ENRMParseResult *)parseToPlainTextAndRanges:(NSString *)source
 {
   ENRMParseResult *parseResult = [[ENRMParseResult alloc] init];
+
+  // Budops fork: a U+FFFC in the input is only ever a block image's, made by
+  // this parser; one coming in with the Markdown is dropped.
+  NSString *markdown = [source stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""];
 
   if (markdown.length == 0) {
     parseResult.plainText = @"";
@@ -500,10 +730,12 @@ static NSArray<ENRMBlockRange *> *blockRangesFromContext(const ParseContext &con
   NSArray<ENRMInputStyledRange *> *styledRanges = @[];
   NSArray<ENRMBlockRange *> *rawBlockRanges = @[];
   NSMutableIndexSet *escapeIndexes = [NSMutableIndexSet indexSet];
+  NSArray<ENRMRawBlockImage *> *rawImages = @[];
   if (runMd4cParse(markdown, context)) {
     auto byteMap = buildByteToUTF16Map(context.buffer, context.bufferLength);
     styledRanges = styledRangesFromContext(context, byteMap);
     rawBlockRanges = blockRangesFromContext(context, byteMap, markdown);
+    rawImages = blockImagesFromContext(context, byteMap, markdown);
     for (size_t escapeByte : context.escapeByteOffsets) {
       NSUInteger escapeIndex = mapByteOffset(byteMap, escapeByte, context.bufferLength);
       if (escapeIndex < markdown.length) {
@@ -563,6 +795,16 @@ static NSArray<ENRMBlockRange *> *blockRangesFromContext(const ParseContext &con
     }
   }];
   [syntaxIndexes removeIndexes:newlineIndexes];
+
+  // Budops fork: a block image's line collapses to the one character that
+  // stands for it - its closing ")", which becomes U+FFFC below - so the raw to
+  // plain mapping keeps its one-to-one bookkeeping.
+  for (ENRMRawBlockImage *image in rawImages) {
+    [syntaxIndexes addIndexesInRange:image.lineRange];
+  }
+  for (ENRMRawBlockImage *image in rawImages) {
+    [syntaxIndexes removeIndex:image.survivor];
+  }
 
   NSMutableString *plainText = [NSMutableString stringWithCapacity:rawLength];
   __block std::vector<NSUInteger> rawToPlainMap(rawLength + 1, 0);
@@ -635,6 +877,16 @@ static NSArray<ENRMBlockRange *> *blockRangesFromContext(const ParseContext &con
     [blockRanges addObject:[ENRMBlockRange rangeWithType:rawBlock.type
                                                    range:NSMakeRange(plainStart, plainEnd - plainStart)
                                                    level:rawBlock.level]];
+  }
+
+  // Budops fork: the character left of each image line stands for the image.
+  for (ENRMRawBlockImage *image in rawImages) {
+    NSUInteger plainIndex = rawToPlainMap[image.survivor];
+    if (plainIndex >= plainText.length) {
+      continue;
+    }
+    [plainText replaceCharactersInRange:NSMakeRange(plainIndex, 1) withString:@"\uFFFC"];
+    [blockRanges addObject:[ENRMBlockRange imageRangeAtLocation:plainIndex url:image.url alt:image.alt]];
   }
 
   parseResult.plainText = plainText;

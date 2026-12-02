@@ -23,15 +23,28 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Sets/replaces the block on every paragraph the given range touches, expanding
 /// to whole-line boundaries within `text`. Removes any block previously covering
-/// those paragraphs.
+/// those paragraphs. Budops fork: a paragraph holding a block image is left as it
+/// is (heading and list toggles pass over images).
 - (void)setBlockType:(ENRMInputBlockType)type
                 level:(NSInteger)level
     forParagraphRange:(NSRange)range
                inText:(NSString *)text;
 
 /// Clears any block on the paragraphs the given range touches (reverting them to
-/// the implicit paragraph default).
+/// the implicit paragraph default). Budops fork: a block image is its line and
+/// stays; only deleting its character removes it.
 - (void)removeBlockInParagraphRange:(NSRange)range inText:(NSString *)text;
+
+/// Budops fork: sets a copy of `prototype` (type, level and an image's url and
+/// alt) on the paragraph `range` touches. A block image needs its line to hold
+/// exactly its character; otherwise nothing is set.
+- (void)setBlockFromPrototype:(ENRMBlockRange *)prototype forParagraphRange:(NSRange)range inText:(NSString *)text;
+
+/// Budops fork: the block image whose character is at `location`, or nil.
+- (nullable ENRMBlockRange *)imageBlockAtLocation:(NSUInteger)location;
+
+/// Budops fork: whether any block image is stored (the edit rules' fast path).
+@property (nonatomic, readonly) BOOL containsImages;
 
 /// Shifts/clips block ranges to follow a text edit (shared
 /// ENRMRangeEditAdjustment classification), with heading persistence: a heading

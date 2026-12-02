@@ -95,8 +95,63 @@ static NSCharacterSet *whitespaceSet(void)
 {
   static NSCharacterSet *set;
   static dispatch_once_t onceToken;
-  dispatch_once(&onceToken, ^{ set = [NSCharacterSet whitespaceAndNewlineCharacterSet]; });
+  dispatch_once(&onceToken, ^{
+    // Budops fork: a block image's U+FFFC is never wrapped in a style's delimiters either.
+    NSMutableCharacterSet *trimmed = [[NSCharacterSet whitespaceAndNewlineCharacterSet] mutableCopy];
+    [trimmed addCharactersInRange:NSMakeRange(kENRMImageCharacter, 1)];
+    set = [trimmed copy];
+  });
   return set;
+}
+
+static BOOL hasBalancedParentheses(NSString *url)
+{
+  NSInteger depth = 0;
+  for (NSUInteger index = 0; index < url.length; index++) {
+    unichar character = [url characterAtIndex:index];
+    if (character == '(') {
+      depth++;
+    } else if (character == ')' && --depth < 0) {
+      return NO;
+    }
+  }
+  return depth == 0;
+}
+
+// A bare destination ends at the first whitespace and at an unbalanced ")", so
+// a url carrying either goes in angle brackets, where "<" and ">" need escaping
+// as well. A literal "\" is doubled first, and line endings are percent-encoded:
+// no destination form admits them (mirrors the web serializer).
+static NSString *linkDestination(NSString *url)
+{
+  NSString *escaped = [url stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+  escaped = [escaped stringByReplacingOccurrencesOfString:@"\r" withString:@"%0D"];
+  escaped = [escaped stringByReplacingOccurrencesOfString:@"\n" withString:@"%0A"];
+  BOOL hasWhitespace =
+      [escaped rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound;
+  if (!hasWhitespace && hasBalancedParentheses(escaped)) {
+    return escaped;
+  }
+  escaped = [escaped stringByReplacingOccurrencesOfString:@"<" withString:@"\\<"];
+  escaped = [escaped stringByReplacingOccurrencesOfString:@">" withString:@"\\>"];
+  return [NSString stringWithFormat:@"<%@>", escaped];
+}
+
+NSString *ENRMImageMarkdown(NSString *url, NSString *alt)
+{
+  NSMutableString *line = [NSMutableString stringWithString:alt ?: @""];
+  for (NSString *character in @[ @"[", @"]", @"\r", @"\n" ]) {
+    [line replaceOccurrencesOfString:character withString:@" " options:0 range:NSMakeRange(0, line.length)];
+  }
+  return [NSString stringWithFormat:@"![%@](%@)", line, linkDestination(url ?: @"")];
+}
+
+static NSString *withoutImageCharacters(NSString *text)
+{
+  if ([text rangeOfString:@"\uFFFC"].location == NSNotFound) {
+    return text;
+  }
+  return [text stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""];
 }
 
 /// Split formatting ranges at every line break so each line gets its own
@@ -216,10 +271,24 @@ static NSArray<ENRMFormattingRange *> *splitRangesAtLineBreaks(NSArray<ENRMForma
                      blockRanges:(NSArray<ENRMBlockRange *> *)blockRanges
              blockPrefixProvider:(NSString *_Nullable (^_Nullable)(ENRMBlockRange *blockRange))prefixProvider
 {
-  NSString *inlineMarkdown = [self serializePlainText:text ranges:ranges];
+  return [self serializePlainText:text
+                           ranges:ranges
+                      blockRanges:blockRanges
+              blockPrefixProvider:prefixProvider
+                blockLineProvider:nil];
+}
 
-  if (blockRanges.count == 0 || prefixProvider == nil) {
-    return inlineMarkdown;
++ (NSString *)serializePlainText:(NSString *)text
+                          ranges:(NSArray<ENRMFormattingRange *> *)ranges
+                     blockRanges:(NSArray<ENRMBlockRange *> *)blockRanges
+             blockPrefixProvider:(NSString *_Nullable (^_Nullable)(ENRMBlockRange *blockRange))prefixProvider
+               blockLineProvider:(NSString *_Nullable (^_Nullable)(ENRMBlockRange *blockRange))lineProvider
+{
+  NSString *inlineMarkdown = [self serializePlainText:text ranges:ranges];
+  BOOL hasImageCharacters = [text rangeOfString:@"\uFFFC"].location != NSNotFound;
+
+  if (blockRanges.count == 0 || (prefixProvider == nil && (lineProvider == nil || !hasImageCharacters))) {
+    return withoutImageCharacters(inlineMarkdown);
   }
 
   // Block prefixes attach per line. Inline serialization only inserts inline
@@ -240,7 +309,7 @@ static NSArray<ENRMFormattingRange *> *splitRangesAtLineBreaks(NSArray<ENRMForma
   if (plainLines.count != markdownLines.count) {
     NSLog(@"[EnrichedMarkdown] Block serialization line-count invariant violated: plain=%lu markdown=%lu",
           (unsigned long)plainLines.count, (unsigned long)markdownLines.count);
-    return inlineMarkdown;
+    return withoutImageCharacters(inlineMarkdown);
   }
 
   NSMutableArray<NSNumber *> *lineStartOffsets = [NSMutableArray arrayWithCapacity:plainLines.count];
@@ -250,8 +319,41 @@ static NSArray<ENRMFormattingRange *> *splitRangesAtLineBreaks(NSArray<ENRMForma
     runningOffset += line.length + 1; // +1 for the '\n' separator
   }
 
+  // Budops fork: lines a block writes whole (block images); every other U+FFFC
+  // is dropped.
+  NSMutableIndexSet *wholeLines = [NSMutableIndexSet indexSet];
+  if (lineProvider != nil && hasImageCharacters) {
+    for (ENRMBlockRange *blockRange in blockRanges) {
+      NSUInteger blockStart = blockRange.range.location;
+      if (blockStart >= text.length || [text characterAtIndex:blockStart] != kENRMImageCharacter) {
+        continue;
+      }
+      NSString *line = lineProvider(blockRange);
+      if (line == nil) {
+        continue;
+      }
+      for (NSUInteger lineIndex = 0; lineIndex < plainLines.count; lineIndex++) {
+        NSUInteger lineStart = lineStartOffsets[lineIndex].unsignedIntegerValue;
+        if (blockStart >= lineStart && blockStart < lineStart + plainLines[lineIndex].length) {
+          markdownLines[lineIndex] = line;
+          [wholeLines addIndex:lineIndex];
+          break;
+        }
+      }
+    }
+    for (NSUInteger lineIndex = 0; lineIndex < markdownLines.count; lineIndex++) {
+      if (![wholeLines containsIndex:lineIndex]) {
+        markdownLines[lineIndex] = withoutImageCharacters(markdownLines[lineIndex]);
+      }
+    }
+  } else if (hasImageCharacters) {
+    for (NSUInteger lineIndex = 0; lineIndex < markdownLines.count; lineIndex++) {
+      markdownLines[lineIndex] = withoutImageCharacters(markdownLines[lineIndex]);
+    }
+  }
+
   for (ENRMBlockRange *blockRange in blockRanges) {
-    NSString *prefix = prefixProvider(blockRange);
+    NSString *prefix = prefixProvider != nil ? prefixProvider(blockRange) : nil;
     if (prefix.length == 0) {
       continue;
     }
@@ -265,7 +367,7 @@ static NSArray<ENRMFormattingRange *> *splitRangesAtLineBreaks(NSArray<ENRMForma
       NSUInteger lineStart = lineStartOffsets[lineIndex].unsignedIntegerValue;
       NSUInteger lineEnd = lineStart + plainLines[lineIndex].length;
       BOOL overlaps = isZeroLength ? (lineStart == blockStart) : (lineEnd >= blockStart && lineStart < blockEnd);
-      if (overlaps) {
+      if (overlaps && ![wholeLines containsIndex:lineIndex]) {
         // A marker-only list line ("- " with no content) re-parses as a setext
         // underline for the previous line; emit an empty list line bare. An
         // empty "# " heading is valid ATX and keeps its prefix.

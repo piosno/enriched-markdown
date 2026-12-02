@@ -20,8 +20,20 @@ NS_ASSUME_NONNULL_BEGIN
 /// recomputed by the block store's list-metadata pass.
 @property (nonatomic, assign) NSInteger ordinal;
 
+/// Budops fork: the Markdown url and alt of a block image (ENRMInputBlockTypeImage); nil on every other block.
+@property (nonatomic, copy, nullable) NSString *imageURL;
+@property (nonatomic, copy, nullable) NSString *imageAlt;
+
 + (instancetype)rangeWithType:(ENRMInputBlockType)type range:(NSRange)range;
 + (instancetype)rangeWithType:(ENRMInputBlockType)type range:(NSRange)range level:(NSInteger)level;
+/// Budops fork: a block image on the character at `location`.
++ (instancetype)imageRangeAtLocation:(NSUInteger)location url:(NSString *)url alt:(NSString *)alt;
+
+/// Budops fork: a copy moved by `offset` characters, payload included.
+- (instancetype)copyShiftedBy:(NSInteger)offset;
+
+/// Budops fork: an image block that carries its url (a block image).
+@property (nonatomic, readonly) BOOL isImage;
 
 @end
 

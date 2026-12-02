@@ -32,6 +32,14 @@ static NSRange paragraphBoundsForRange(NSRange range, NSString *text)
   return [_ranges copy];
 }
 
+/// Budops fork: whether `lineRange` (terminators trimmed) holds exactly one
+/// block image character.
+static BOOL ENRMLineHoldsOnlyImageCharacter(NSRange lineRange, NSString *text)
+{
+  return lineRange.length == 1 && NSMaxRange(lineRange) <= text.length &&
+         [text characterAtIndex:lineRange.location] == kENRMImageCharacter;
+}
+
 - (nullable ENRMBlockRange *)blockStartingAtLocation:(NSUInteger)location
 {
   NSInteger lo = 0;
@@ -71,10 +79,44 @@ static NSRange paragraphBoundsForRange(NSRange range, NSString *text)
   [_ranges removeAllObjects];
 }
 
+- (nullable ENRMBlockRange *)imageBlockAtLocation:(NSUInteger)location
+{
+  ENRMBlockRange *block = [self blockStartingAtLocation:location];
+  return block.isImage && block.range.length == 1 ? block : nil;
+}
+
+- (BOOL)containsImages
+{
+  for (ENRMBlockRange *block in _ranges) {
+    if (block.type == ENRMInputBlockTypeImage) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+/// Budops fork: whether a block image overlaps `paragraphRange`.
+- (BOOL)hasImageOverlappingRange:(NSRange)paragraphRange
+{
+  for (ENRMBlockRange *existing in _ranges) {
+    if (existing.type == ENRMInputBlockTypeImage && NSMaxRange(existing.range) > paragraphRange.location &&
+        existing.range.location < NSMaxRange(paragraphRange)) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+- (void)removeBlocksOverlappingRange:(NSRange)paragraphRange
+{
+  [self removeBlocksOverlappingRange:paragraphRange keepingImages:NO];
+}
+
 /// Drops any stored block overlapping `paragraphRange` so a replacement can be
 /// inserted cleanly. Blocks are line-scoped and never partially overlap, so a
-/// touched block is removed wholesale.
-- (void)removeBlocksOverlappingRange:(NSRange)paragraphRange
+/// touched block is removed wholesale. Budops fork: `keepImages` leaves block
+/// images alone.
+- (void)removeBlocksOverlappingRange:(NSRange)paragraphRange keepingImages:(BOOL)keepImages
 {
   NSUInteger removeStart = paragraphRange.location;
   NSUInteger removeEnd = NSMaxRange(paragraphRange);
@@ -82,6 +124,9 @@ static NSRange paragraphBoundsForRange(NSRange range, NSString *text)
 
   for (NSUInteger idx = 0; idx < _ranges.count; idx++) {
     ENRMBlockRange *existing = _ranges[idx];
+    if (keepImages && existing.type == ENRMInputBlockTypeImage) {
+      continue;
+    }
     NSUInteger existingStart = existing.range.location;
     NSUInteger existingEnd = NSMaxRange(existing.range);
 
@@ -109,6 +154,10 @@ static NSRange paragraphBoundsForRange(NSRange range, NSString *text)
                inText:(NSString *)text
 {
   NSRange paragraphRange = paragraphBoundsForRange(range, text);
+  // Budops fork: a block image is its line; heading and list toggles pass over it.
+  if (type == ENRMInputBlockTypeImage || [self hasImageOverlappingRange:paragraphRange]) {
+    return;
+  }
   [self removeBlocksOverlappingRange:paragraphRange];
 
   paragraphRange = ENRMTrimLineTerminators(paragraphRange, text);
@@ -126,7 +175,27 @@ static NSRange paragraphBoundsForRange(NSRange range, NSString *text)
 - (void)removeBlockInParagraphRange:(NSRange)range inText:(NSString *)text
 {
   NSRange paragraphRange = paragraphBoundsForRange(range, text);
+  [self removeBlocksOverlappingRange:paragraphRange keepingImages:YES];
+}
+
+- (void)setBlockFromPrototype:(ENRMBlockRange *)prototype forParagraphRange:(NSRange)range inText:(NSString *)text
+{
+  if (prototype.type != ENRMInputBlockTypeImage) {
+    [self setBlockType:prototype.type level:prototype.level forParagraphRange:range inText:text];
+    return;
+  }
+  NSRange paragraphRange = paragraphBoundsForRange(range, text);
+  NSRange lineRange = ENRMTrimLineTerminators(paragraphRange, text);
+  if (!prototype.isImage || !ENRMLineHoldsOnlyImageCharacter(lineRange, text)) {
+    return;
+  }
   [self removeBlocksOverlappingRange:paragraphRange];
+  ENRMBlockRange *blockRange = [prototype copy];
+  blockRange.range = lineRange;
+  blockRange.level = 0;
+  NSUInteger insertAt = ENRMSortedInsertionIndex(
+      _ranges, lineRange.location, ^NSUInteger(id existing) { return ((ENRMBlockRange *)existing).range.location; });
+  [_ranges insertObject:blockRange atIndex:insertAt];
 }
 
 - (void)adjustForEditAtLocation:(NSUInteger)editLocation
@@ -157,9 +226,12 @@ static NSRange paragraphBoundsForRange(NSRange range, NSString *text)
       continue;
     }
 
+    // Budops fork: a block image follows its one character: text typed in
+    // front of it never joins it, and replacing the character removes it.
+    BOOL isImage = blockRange.type == ENRMInputBlockTypeImage;
     ENRMAdjustedRange adjusted = ENRMAdjustRangeForEdit(blockRange.range, editLocation, deletedLength, insertedLength,
-                                                        /* inheritsReplacementAtStart */ YES,
-                                                        /* growsAtStartOnInsert */ YES);
+                                                        /* inheritsReplacementAtStart */ !isImage,
+                                                        /* growsAtStartOnInsert */ !isImage);
     if (adjusted.shouldRemove) {
       // A persisting block deleted exactly to its end collapses to a zero-length
       // anchor (the line's newline survived, so the line stays the block); a
@@ -206,8 +278,14 @@ static NSRange paragraphBoundsForRange(NSRange range, NSString *text)
     lineRange = ENRMTrimLineTerminators(lineRange, text);
 
     BOOL emptyLine = lineRange.length == 0;
+    // Budops fork: a block image lives only on a line holding exactly its
+    // character; the edit rules keep text off that line, so this only drops a
+    // block whose character went.
+    BOOL brokenImage = blockRange.type == ENRMInputBlockTypeImage &&
+                       (!blockRange.isImage || blockRange.range.location != lineRange.location ||
+                        !ENRMLineHoldsOnlyImageCharacter(lineRange, text));
     if ((emptyLine && !ENRMBlockTypePersistsWhenEmpty(blockRange.type)) ||
-        (NSInteger)lineRange.location <= previousEnd) {
+        (NSInteger)lineRange.location <= previousEnd || brokenImage) {
       // Dedup: drop a range that resolves to an already-claimed paragraph. This is a
       // legitimate self-heal path (a heading anchor and the block it merges into can
       // briefly share a start after a line-join), so it is deliberately silent — it

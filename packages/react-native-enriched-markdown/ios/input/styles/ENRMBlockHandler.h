@@ -41,6 +41,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// than ending it (a heading). Defaults to NO when unimplemented.
 @property (nonatomic, readonly) BOOL continuesOnNewline;
 
+/// Budops fork: the whole Markdown line the block's line serializes to, in
+/// place of its text and prefix (a block image's `![alt](url)`). nil keeps the
+/// usual prefix + text.
+- (nullable NSString *)markdownLineForBlockRange:(ENRMBlockRange *)blockRange;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -2,6 +2,7 @@
 #import "ENRMBlockHandler.h"
 #import "ENRMBoldStyleHandler.h"
 #import "ENRMHeadingBlockHandler.h"
+#import "ENRMImageBlockHandler.h"
 #import "ENRMInputBlockType.h"
 #import "ENRMItalicStyleHandler.h"
 #import "ENRMLinkStyleHandler.h"
@@ -90,6 +91,7 @@ static void ENRMRemoveAttributeIfPresent(NSMutableAttributedString *storage, NSA
     }
     blockMap[@(ENRMInputBlockTypeUnorderedListItem)] = [[ENRMUnorderedListBlockHandler alloc] init];
     blockMap[@(ENRMInputBlockTypeOrderedListItem)] = [[ENRMOrderedListBlockHandler alloc] init];
+    blockMap[@(ENRMInputBlockTypeImage)] = [[ENRMImageBlockHandler alloc] init];
     _blockHandlers = [blockMap copy];
   }
   return self;
@@ -381,10 +383,13 @@ static void ENRMRemoveAttributeIfPresent(NSMutableAttributedString *storage, NSA
                                   atIndex:paragraphRange.location
                            effectiveRange:NULL];
     NSInteger headingLevel = 0;
+    // Budops fork: a block image's line is as tall as its picture.
+    BOOL isImageLine = NO;
     if ([blockType isKindOfClass:[NSNumber class]]) {
       headingLevel = ENRMHeadingLevelForBlockType((ENRMInputBlockType)[blockType integerValue]);
+      isImageLine = [blockType integerValue] == ENRMInputBlockTypeImage;
     }
-    if (headingLevel == 0) {
+    if (headingLevel == 0 && !isImageLine) {
       // Unlike applyLineHeight, overwrite the line height left by an earlier
       // pass, or clear it when lineHeight is <= 0. Leave paragraphs that never
       // had a line height without a paragraph style.
@@ -398,7 +403,7 @@ static void ENRMRemoveAttributeIfPresent(NSMutableAttributedString *storage, NSA
 
       // Unlike applyBaselineOffset, overwrite an offset centered for a previous
       // line height or font, and clear it when none is needed. Unlike the text renderer,
-      // the input has no block images or super/subscript offsets to preserve.
+      // the input has no super/subscript offsets to preserve (block images skip this pass).
       CGFloat baselineOffset = calculateBaselineOffset(textStorage, paragraphRange);
       if (baselineOffset > 0) {
         ENRMSetAttributeIfChanged(textStorage, NSBaselineOffsetAttributeName, @(baselineOffset), paragraphRange, nil);

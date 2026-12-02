@@ -43,12 +43,18 @@
 {
   ENRMInputFormatter *formatter = _formatter;
   return [ENRMMarkdownSerializer serializePlainText:text
-                                             ranges:ranges
-                                        blockRanges:blockRanges
-                                blockPrefixProvider:^NSString *(ENRMBlockRange *blockRange) {
-                                  id<ENRMBlockHandler> handler = [formatter handlerForBlockType:blockRange.type];
-                                  return [handler markdownLinePrefixForBlockRange:blockRange];
-                                }];
+      ranges:ranges
+      blockRanges:blockRanges
+      blockPrefixProvider:^NSString *(ENRMBlockRange *blockRange) {
+        id<ENRMBlockHandler> handler = [formatter handlerForBlockType:blockRange.type];
+        return [handler markdownLinePrefixForBlockRange:blockRange];
+      }
+      blockLineProvider:^NSString *(ENRMBlockRange *blockRange) {
+        id<ENRMBlockHandler> handler = [formatter handlerForBlockType:blockRange.type];
+        return [handler respondsToSelector:@selector(markdownLineForBlockRange:)]
+                   ? [handler markdownLineForBlockRange:blockRange]
+                   : nil;
+      }];
 }
 
 - (NSString *)serializeFullDocument:(NSString *)plainText
@@ -88,7 +94,10 @@
     NSUInteger clippedStart = MAX(rangeStart, selection.location);
     NSUInteger clippedEnd = MIN(rangeEnd, selEnd);
     NSRange shifted = NSMakeRange(clippedStart - selection.location, clippedEnd - clippedStart);
-    [clippedBlockRanges addObject:[ENRMBlockRange rangeWithType:blockRange.type range:shifted level:blockRange.level]];
+    // Budops fork: a copy keeps a block image's url and alt.
+    ENRMBlockRange *clipped = [blockRange copy];
+    clipped.range = shifted;
+    [clippedBlockRanges addObject:clipped];
   }
 
   return [self serializeText:selectedText ranges:clippedRanges blockRanges:clippedBlockRanges];
