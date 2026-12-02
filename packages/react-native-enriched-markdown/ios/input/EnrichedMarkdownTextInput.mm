@@ -1384,6 +1384,16 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   [self replaceSelectedTextWith:displayText formattingRanges:@[ range ]];
 }
 
+// Budops fork: block images. The iOS input draws none yet (`inputImagesSupported` is false), so the command, which JS
+// never sends here, does nothing.
+- (void)insertImage:(NSString *)url alt:(NSString *)alt
+{
+}
+
+- (void)removeImage
+{
+}
+
 - (void)insertText:(NSString *)text
 {
   if (text.length == 0) {

@@ -24,7 +24,20 @@ import EnrichedMarkdownTextInputNativeComponent, {
   type OnStartMentionEvent,
   type OnChangeMentionEvent,
   type OnEndMentionEvent,
+  type OnImagePressEvent,
+  type OnImageErrorEvent,
 } from './EnrichedMarkdownTextInputNativeComponent';
+import {
+  normalizeInputImageSources,
+  normalizeInputImageStyle,
+} from './normalizeInputImages';
+import { inputImagesSupported } from './inputImages';
+import type {
+  InputImagePressEvent,
+  InputImageErrorEvent,
+  InputImageSources,
+  InputImageStyle,
+} from './types/InputImages';
 export type {
   OnKeyPressEvent,
   OnLinkDetected,
@@ -217,6 +230,20 @@ export interface EnrichedMarkdownTextInputProps
    * @platform ios
    */
   writingDirection?: 'auto' | 'ltr' | 'rtl' | 'first-strong';
+  /**
+   * Budops fork: what each block image (a line holding only `![alt](url)`)
+   * shows, by its Markdown `url`. Only on a platform with
+   * `inputImagesSupported`.
+   */
+  imageSources?: InputImageSources;
+  /** Budops fork: captions (`alt`) not drawn under the image. */
+  hiddenImageCaptions?: string[];
+  /** Budops fork: how block images are drawn. */
+  imageStyle?: InputImageStyle;
+  /** Budops fork: a tap on a block image (the input selects it first). */
+  onPressImage?: (event: InputImagePressEvent) => void;
+  /** Budops fork: a block image's source failed to load. */
+  onImageError?: (event: InputImageErrorEvent) => void;
 }
 
 type PendingRequest<T> = {
@@ -272,6 +299,11 @@ export const EnrichedMarkdownTextInput = ({
   formatMenuConfig,
   linkRegex: _linkRegex,
   writingDirection = 'first-strong',
+  imageSources,
+  hiddenImageCaptions,
+  imageStyle,
+  onPressImage,
+  onImageError,
   ...rest
 }: EnrichedMarkdownTextInputProps) => {
   const nativeRef = useRef<NativeRef | null>(null);
@@ -413,6 +445,30 @@ export const EnrichedMarkdownTextInput = ({
     [onLinkDetected]
   );
 
+  const nativeImageSources = useMemo(
+    () => normalizeInputImageSources(imageSources),
+    [imageSources]
+  );
+  const nativeImageStyle = useMemo(
+    () => normalizeInputImageStyle(imageStyle),
+    [imageStyle]
+  );
+
+  const handleImagePress = useCallback(
+    (e: NativeSyntheticEvent<OnImagePressEvent>) => {
+      const { url, alt, start } = e.nativeEvent;
+      onPressImage?.({ url, alt, start });
+    },
+    [onPressImage]
+  );
+
+  const handleImageError = useCallback(
+    (e: NativeSyntheticEvent<OnImageErrorEvent>) => {
+      onImageError?.({ url: e.nativeEvent.url });
+    },
+    [onImageError]
+  );
+
   const handleChangeText = useCallback(
     (e: NativeSyntheticEvent<OnChangeTextEvent>) => {
       onChangeText?.(e.nativeEvent.value);
@@ -447,8 +503,13 @@ export const EnrichedMarkdownTextInput = ({
         heading,
         unorderedList,
         orderedList,
+        image,
       } = e.nativeEvent;
       onChangeState?.({
+        image:
+          image?.isActive === true
+            ? { ...image }
+            : { isActive: false, url: '', alt: '', start: -1 },
         bold,
         italic,
         underline,
@@ -632,6 +693,16 @@ export const EnrichedMarkdownTextInput = ({
       setLink: (url) => Commands.setLink(commandRef, url),
       insertLink: (text, url) => Commands.insertLink(commandRef, text, url),
       insertText: (text) => Commands.insertText(commandRef, text),
+      insertImage: (url, alt) => {
+        if (inputImagesSupported) {
+          Commands.insertImage(commandRef, url, alt);
+        }
+      },
+      removeImage: () => {
+        if (inputImagesSupported) {
+          Commands.removeImage(commandRef);
+        }
+      },
       insertMention: (displayText, url) =>
         Commands.insertMention(commandRef, displayText, url),
       startMention: (indicator) => Commands.startMention(commandRef, indicator),
@@ -708,6 +779,11 @@ export const EnrichedMarkdownTextInput = ({
       onStartMention={handleStartMention as NativeProps['onStartMention']}
       onChangeMention={handleChangeMention as NativeProps['onChangeMention']}
       onEndMention={handleEndMention as NativeProps['onEndMention']}
+      imageSources={nativeImageSources}
+      hiddenImageCaptions={hiddenImageCaptions}
+      imageStyle={nativeImageStyle}
+      onImagePress={handleImagePress as NativeProps['onImagePress']}
+      onImageError={handleImageError as NativeProps['onImageError']}
       // Explicitly pass through hitSlop because the native view subclasses
       // RCTViewComponentView and makes use of hitSlop too
       hitSlop={hitSlop}

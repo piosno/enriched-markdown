@@ -226,6 +226,11 @@ function textLengthPreceding(container: Node, node: Node): number {
 // The DOM position `offset` units into a line; null when the line holds less
 // text than projected, rather than a plausible but wrong line start.
 function positionInLine(line: Element, offset: number): DomPosition | null {
+  // Budops fork: a block image's line is one element the browser cannot edit
+  // into; the caret goes before or after that element, never inside it.
+  if ((line as HTMLElement).dataset?.block === 'image') {
+    return { node: line, offset: offset <= 0 ? 0 : line.childNodes.length };
+  }
   const walker = line.ownerDocument.createTreeWalker(
     line,
     NodeFilter.SHOW_TEXT

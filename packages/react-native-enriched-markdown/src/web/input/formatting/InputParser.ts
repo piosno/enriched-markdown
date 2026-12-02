@@ -4,9 +4,11 @@ import {
   normalizeBlockRanges,
   normalizeFormattingRanges,
 } from './normalizeImport';
+import { extractNodeText } from '../../utils';
 import {
   blockTypeForHeadingLevel,
   createBlockRange,
+  IMAGE_CHAR,
   LIST_ITEM_BLOCK_TYPES,
   MAX_LIST_DEPTH,
   type BlockRange,
@@ -160,6 +162,37 @@ function withoutClosingNewline(children: ASTNode[]): ASTNode[] {
   ];
 }
 
+function isLineBreak(node: ASTNode | undefined): boolean {
+  return node?.type === 'SoftBreak' || node?.type === 'LineBreak';
+}
+
+// Budops fork: an image alone on its line - in a paragraph, outside
+// any style, with nothing but a line break (or the paragraph's edge) on either
+// side - is a block image. md4c keeps lines joined by a single newline in one
+// paragraph, so "text\n![a](u)\ntext" counts too. A title (`![a](u "t")`)
+// has no place in the input, so that image stays as it was.
+function isBlockImage(
+  parent: ASTNode,
+  children: readonly ASTNode[],
+  index: number,
+  listDepth: number,
+  state: WalkState
+): boolean {
+  const child = children[index]!;
+  return (
+    child.type === 'Image' &&
+    (parent.type === 'Paragraph' || parent.type === 'ListItem') &&
+    // Under a list item only on a later line - a lazy continuation, which is
+    // how an image line written after an item reads back - never on the
+    // item's own first line.
+    (listDepth === 0 || index > 0) &&
+    state.activeStyles.length === 0 &&
+    (index === 0 || isLineBreak(children[index - 1])) &&
+    (index === children.length - 1 || isLineBreak(children[index + 1])) &&
+    !child.attributes?.title
+  );
+}
+
 function blankLineCount(node: ASTNode): number {
   const count = parseInt(node.attributes?.count ?? '', 10);
   return Number.isNaN(count) ? 1 : count;
@@ -241,6 +274,17 @@ function walkNode(
         append(state, '\n'.repeat(1 + state.pendingBlankLines));
       }
       state.pendingBlankLines = 0;
+    }
+    if (isBlockImage(node, children, index, listDepth, state)) {
+      const start = state.text.length;
+      append(state, IMAGE_CHAR);
+      state.blockRanges.push(
+        createBlockRange('image', start, start + 1, 0, {
+          url: child.attributes?.url ?? '',
+          alt: extractNodeText(child),
+        })
+      );
+      continue;
     }
     walkNode(child, state, childListDepth, childOrdered);
   }

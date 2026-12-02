@@ -19,6 +19,41 @@ import type {
   StyleState,
 } from './types/MarkdownTextInputInstance';
 import type { MarkdownTextInputStyle } from './types/MarkdownTextInputStyle';
+import {
+  INPUT_IMAGE_STYLE_DEFAULTS,
+  type InputImageErrorEvent,
+  type InputImagePressEvent,
+  type InputImageSources,
+  type InputImageStyle,
+} from './types/InputImages';
+
+const NO_IMAGE_SOURCES: InputImageSources = {};
+const NO_HIDDEN_CAPTIONS: readonly string[] = [];
+
+function imageStyleVariables(
+  style: InputImageStyle | undefined
+): Record<string, string> {
+  const d = INPUT_IMAGE_STYLE_DEFAULTS;
+  const color = (value: unknown, fallback: string) =>
+    typeof value === 'string' ? value : fallback;
+  return {
+    '--enrm-image-max-height': `${style?.maxHeight ?? d.maxHeight}px`,
+    '--enrm-image-max-width':
+      style?.maxWidth === undefined ? '100%' : `${style.maxWidth}px`,
+    '--enrm-image-radius': `${style?.borderRadius ?? d.borderRadius}px`,
+    '--enrm-image-placeholder': color(
+      style?.placeholderColor,
+      d.placeholderColor
+    ),
+    '--enrm-image-label-color': color(style?.labelColor, d.labelColor),
+    '--enrm-image-caption-color': color(style?.captionColor, d.captionColor),
+    '--enrm-image-caption-size': `${style?.captionFontSize ?? d.captionFontSize}px`,
+    '--enrm-image-selected': color(
+      style?.selectedBorderColor,
+      d.selectedBorderColor
+    ),
+  };
+}
 import { ImportQueue } from './web/input/editing/ImportQueue';
 import { InputHost } from './web/input/editing/InputHost';
 import type { InputState } from './web/input/editing/InputState';
@@ -92,6 +127,19 @@ export interface EnrichedMarkdownTextInputProps extends ForwardedDomProps {
   selectionColor?: string;
   /** Color of the caret (`caret-color`). */
   cursorColor?: string;
+  /**
+   * Budops fork: what each block image (a line holding only `![alt](url)`)
+   * shows, by its Markdown `url`.
+   */
+  imageSources?: InputImageSources;
+  /** Budops fork: captions (`alt`) not drawn under the image. */
+  hiddenImageCaptions?: string[];
+  /** Budops fork: how block images are drawn. */
+  imageStyle?: InputImageStyle;
+  /** Budops fork: a click on a block image, or Enter while one is selected. */
+  onPressImage?: (event: InputImagePressEvent) => void;
+  /** Budops fork: a block image's source failed to load. */
+  onImageError?: (event: InputImageErrorEvent) => void;
 }
 
 const EMPTY_CARET_RECT: CaretRect = { x: 0, y: 0, width: 0, height: 0 };
@@ -150,6 +198,11 @@ export const EnrichedMarkdownTextInput = forwardRef<
     testID,
     selectionColor,
     cursorColor,
+    imageSources = NO_IMAGE_SOURCES,
+    hiddenImageCaptions = NO_HIDDEN_CAPTIONS,
+    imageStyle,
+    onPressImage,
+    onImageError,
     ...rest
   },
   ref
@@ -171,6 +224,8 @@ export const EnrichedMarkdownTextInput = forwardRef<
     onChangeHistoryState,
     onFocus,
     onBlur,
+    onPressImage,
+    onImageError,
   };
   const callbacks = useRef(currentCallbacks);
   const latestEditable = useRef(editable);
@@ -207,6 +262,8 @@ export const EnrichedMarkdownTextInput = forwardRef<
             callbacks.current.onChangeMarkdown?.(markdown),
           onChangeHistoryState: (state) =>
             callbacks.current.onChangeHistoryState?.(state),
+          onPressImage: (event) => callbacks.current.onPressImage?.(event),
+          onImageError: (event) => callbacks.current.onImageError?.(event),
         },
         { spellCheck: initialSpellCheck }
       );
@@ -245,6 +302,12 @@ export const EnrichedMarkdownTextInput = forwardRef<
   useLayoutEffect(() => {
     host.current?.setEditable(editable);
   }, [editable]);
+
+  // Budops fork: new sources or hidden captions redraw only the image lines.
+  // After the host effect above, so a new host gets them at once.
+  useLayoutEffect(() => {
+    host.current?.setImageOptions(imageSources, hiddenImageCaptions);
+  }, [imageSources, hiddenImageCaptions]);
 
   // The host cannot tell whether anyone listens: the forwarding closure above
   // exists whether or not the prop does, and serializing every edit is costly.
@@ -307,6 +370,8 @@ export const EnrichedMarkdownTextInput = forwardRef<
 
       setLink: notImplemented('setLink'),
       insertLink: notImplemented('insertLink'),
+      insertImage: (url, alt) => run(() => live()?.insertImage(url, alt)),
+      removeImage: () => run(() => live()?.removeImage()),
       removeLink: notImplemented('removeLink'),
       insertMention: notImplemented('insertMention'),
       startMention: notImplemented('startMention'),
@@ -316,6 +381,7 @@ export const EnrichedMarkdownTextInput = forwardRef<
 
   const cssVariables = {
     ...inputStyleVariables(markdownStyle),
+    ...imageStyleVariables(imageStyle),
     '--enrm-placeholder-color': placeholderTextColor,
     ...(selectionColor === undefined
       ? {}

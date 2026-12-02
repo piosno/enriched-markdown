@@ -13,7 +13,24 @@ import {
   ParagraphProjector,
 } from '../render/InputProjection';
 import { ENRM_INPUT_CLASS, injectInputStyles } from '../render/inputStyles';
-import { isListItem, type BlockType } from '../model/blocks';
+import {
+  IMAGE_CHAR,
+  IMAGE_CHAR_CODE,
+  isImageBlock,
+  isListItem,
+  type BlockType,
+} from '../model/blocks';
+import {
+  adjustEditAroundImages,
+  backspaceAtImage,
+  deleteForwardAtImage,
+  imageInsertion,
+  padImagesForInsertion,
+  type CaretKeyAction,
+  type ImageEditContext,
+} from './ImageEdits';
+import { IMAGE_ELEMENT_CLASS } from '../render/ImageLine';
+import type { InputImageSource } from '../../../types/InputImages';
 import type { PendingStyleType } from '../model/inlineStyles';
 import { BlockEditCoordinator } from './BlockEditCoordinator';
 import {
@@ -79,6 +96,9 @@ export interface InputHostCallbacks {
   onChangeState?: (state: InputState) => void;
   onChangeMarkdown?: (markdown: string) => void;
   onChangeHistoryState?: (state: HistoryState) => void;
+  // Budops fork: block images.
+  onPressImage?: (event: { url: string; alt: string; start: number }) => void;
+  onImageError?: (event: { url: string }) => void;
 }
 
 export interface InputHostOptions {
@@ -165,6 +185,7 @@ export class InputHost {
       ['copy', this.handleCopy],
       ['cut', this.handleCut],
       ['paste', this.handlePaste],
+      ['click', this.handleClick],
     ];
     this.documentListeners = [
       ['selectionchange', this.handleSelectionChange],
@@ -464,6 +485,87 @@ export class InputHost {
     this.emitSelectionMoved();
   }
 
+  // Budops fork: what block images show. Only image lines are redrawn.
+  setImageOptions(
+    sources: Readonly<Record<string, InputImageSource>>,
+    hiddenCaptions: readonly string[]
+  ): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.renderer.setImageOptions({
+      sources,
+      hiddenCaptions: new Set(hiddenCaptions),
+      onError: (url) => this.callbacks.onImageError?.({ url }),
+    });
+  }
+
+  // Budops fork: a block image at the selection, on its own line, replacing
+  // the selection; over exactly one selected image it replaces that image
+  // (a new caption), keeping it selected. One undo step.
+  insertImage(url: string, alt: string): void {
+    this.command(() => {
+      this.syncSelectionFromDom();
+      const selected = this.selectedImage();
+      if (selected !== null) {
+        this.recordFormatting();
+        this.session.scoped('processing', () =>
+          this.blockStore.edit(this.text, (writer) =>
+            writer.setBlock('image', 0, selected, selected + 1, { url, alt })
+          )
+        );
+        this.projector.invalidate();
+        this.render();
+        this.emitFormattingChanged();
+        return;
+      }
+      const { start, end } = this.selection;
+      const { insertedText, imageOffset, caretOffset } = imageInsertion(
+        this.text,
+        start,
+        end
+      );
+      this.history.breakGroup();
+      this.applyModelEdit(
+        {
+          editStart: start,
+          deletedText: this.text.slice(start, end),
+          insertedText,
+        },
+        'other',
+        Math.min(
+          start + caretOffset,
+          this.text.length - (end - start) + insertedText.length
+        ),
+        false,
+        false
+      );
+      const imageAt = start + imageOffset;
+      this.session.scoped('processing', () =>
+        this.blockStore.edit(this.text, (writer) =>
+          writer.setBlock('image', 0, imageAt, imageAt + 1, { url, alt })
+        )
+      );
+      this.history.breakGroup();
+      this.projector.invalidate();
+      this.renderEdit();
+    });
+  }
+
+  // Budops fork: the selected block image goes, with its line.
+  removeImage(): void {
+    this.command(() => {
+      this.syncSelectionFromDom();
+      const at = this.selectedImage();
+      if (at === null) {
+        return;
+      }
+      this.history.breakGroup();
+      this.deleteRange({ start: at, end: at + 1 });
+      this.history.breakGroup();
+    });
+  }
+
   indentList(): void {
     this.command(() => this.changeListDepthBy(1));
   }
@@ -725,6 +827,14 @@ export class InputHost {
       return false;
     }
     const { editStart, deletedText, insertedText } = edit;
+    // Budops fork: an edit next to a block image follows the image rules,
+    // which only the model path applies.
+    if (
+      adjustEditAroundImages(this.imageEditContext(), edit).edit !== edit ||
+      insertedText.includes(IMAGE_CHAR)
+    ) {
+      return false;
+    }
     // A Backspace into a link deletes all of it, which is the model's edit
     // to make.
     if (
@@ -1257,8 +1367,112 @@ export class InputHost {
     if (start === end && this.unlistEmptyListItem(start)) {
       return;
     }
+    // Budops fork: Enter on a selected image opens its actions instead of
+    // replacing it.
+    if (this.pressSelectedImage()) {
+      return;
+    }
     this.replaceSelection('\n');
   }
+
+  // Budops fork: block image helpers.
+  private isImageAt(position: number): boolean {
+    if (this.text.charCodeAt(position) !== IMAGE_CHAR_CODE) {
+      return false;
+    }
+    const block = this.blockStore.blockAt(position, this.text);
+    return isImageBlock(block) && block.start === position;
+  }
+
+  private imageEditContext(): ImageEditContext {
+    return {
+      text: this.text,
+      isImageAt: (position) => this.isImageAt(position),
+    };
+  }
+
+  // The start of the image the selection is exactly on, or null.
+  private selectedImage(): number | null {
+    const { start, end } = this.selection;
+    return end === start + 1 && this.isImageAt(start) ? start : null;
+  }
+
+  private pressSelectedImage(): boolean {
+    const at = this.selectedImage();
+    if (at === null) {
+      return false;
+    }
+    const block = this.blockStore.blockAt(at, this.text);
+    if (isImageBlock(block)) {
+      this.callbacks.onPressImage?.({
+        url: block.image.url,
+        alt: block.image.alt,
+        start: at,
+      });
+    }
+    return true;
+  }
+
+  private selectImageAt(start: number): void {
+    this.selection = { start, end: start + 1 };
+    this.selectionBackward = false;
+    this.history.breakGroup();
+    this.session.scoped('formatting', () => this.writeSelectionToDom());
+    this.renderer.setSelectedImage(this.mapper.lineIndexAt(start));
+    this.resetTypingAfterSelectionMove();
+    this.emitSelectionMoved();
+  }
+
+  // Applies a Backspace or Delete decision next to an image; true when it
+  // took the key.
+  private runImageKeyAction(action: CaretKeyAction): boolean {
+    if (action === null) {
+      return false;
+    }
+    switch (action.kind) {
+      case 'select':
+        this.selectImageAt(action.start);
+        break;
+      case 'move':
+        this.setSelection(action.to, action.to);
+        break;
+      case 'delete':
+        this.deleteRange({ start: action.start, end: action.end });
+        break;
+    }
+    return true;
+  }
+
+  private readonly handleClick = (event: MouseEvent): void => {
+    if (this.destroyed || this.session.isComposing) {
+      return;
+    }
+    const target = event.target as Element | null;
+    const element = target?.closest?.(`.${IMAGE_ELEMENT_CLASS}`);
+    if (
+      element === null ||
+      element === undefined ||
+      !this.root.contains(element)
+    ) {
+      return;
+    }
+    const line = element.parentElement;
+    const index = line === null ? -1 : this.renderer.indexOfLine(line);
+    if (index === -1) {
+      return;
+    }
+    const start = this.renderer.lineStart(index);
+    if (!this.isImageAt(start)) {
+      return;
+    }
+    event.preventDefault();
+    if (!this.hasFocus()) {
+      this.root.focus({ preventScroll: true });
+    }
+    this.settleNativeEdit();
+    this.selectImageAt(start);
+    this.pressSelectedImage();
+  };
 
   private isEmptyListItemAt(caret: number): boolean {
     const line = lineAtPosition(caret, this.text);
@@ -1355,7 +1569,11 @@ export class InputHost {
     if (this.destroyed || markdown.length === 0) {
       return;
     }
-    const source = normalizeLineEndings(markdown);
+    // Budops fork: a U+FFFC is only ever a block image's, made by the parser.
+    const source = normalizeLineEndings(markdown).replaceAll(IMAGE_CHAR, '');
+    if (source.length === 0) {
+      return;
+    }
     if (source === '\n') {
       this.command(() => this.insertNewline());
       return;
@@ -1367,15 +1585,20 @@ export class InputHost {
     this.command(() => this.insertParsed(withEdgeWhitespace(source, parsed)));
   }
 
-  private insertParsed({
-    plainText,
-    formattingRanges,
-    blockRanges,
-  }: ParseResult): void {
+  private insertParsed(parsed: ParseResult): void {
     const { start, end } = this.selection;
-    if (plainText.length === 0 && start === end) {
+    if (parsed.plainText.length === 0 && start === end) {
       return;
     }
+    // Budops fork: pasted text keeps block images - the pasted ones and those
+    // next to the selection - on lines of their own.
+    const { plainText, formattingRanges, blockRanges } = padImagesForInsertion(
+      parsed,
+      this.text,
+      start,
+      end,
+      (position) => this.isImageAt(position)
+    );
     const atLineStart = start === 0 || this.text.charCodeAt(start - 1) === 10;
     this.applyModelEdit(
       {
@@ -1385,6 +1608,7 @@ export class InputHost {
       },
       'other',
       undefined,
+      false,
       false
     );
     this.session.scoped('processing', () => {
@@ -1407,7 +1631,8 @@ export class InputHost {
               block.type,
               block.level,
               block.start + start,
-              block.start + start
+              block.start + start,
+              block.image
             );
           }
         });
@@ -1426,7 +1651,9 @@ export class InputHost {
     });
   }
 
-  private replaceTargetRange(event: InputEvent, insertedText: string): void {
+  private replaceTargetRange(event: InputEvent, typedText: string): void {
+    // Budops fork: a U+FFFC is only ever a block image's.
+    const insertedText = typedText.replaceAll(IMAGE_CHAR, '');
     const target = this.modelRangeFromTargetRanges(event) ?? this.selection;
     if (insertedText.length === 0 && target.start === target.end) {
       return;
@@ -1489,6 +1716,11 @@ export class InputHost {
       this.replaceSelection('');
       return;
     }
+    if (
+      this.runImageKeyAction(backspaceAtImage(this.imageEditContext(), start))
+    ) {
+      return;
+    }
     if (this.outdentListAtLineStart(start) || start === 0) {
       return;
     }
@@ -1510,6 +1742,11 @@ export class InputHost {
     const { start, end } = this.selection;
     if (start !== end) {
       this.replaceSelection('');
+      return;
+    }
+    if (
+      this.runImageKeyAction(deleteForwardAtImage(this.imageEditContext(), end))
+    ) {
       return;
     }
     if (end >= this.text.length) {
@@ -1587,11 +1824,25 @@ export class InputHost {
   // Text, stores and caret only; no DOM, no events. The one place text
   // changes, and so the one place it is recorded.
   private applyModelEdit(
-    edit: TextEdit,
-    kind: EditKind,
-    caret?: number,
-    withPendingStyles = true
+    requested: TextEdit,
+    requestedKind: EditKind,
+    requestedCaret?: number,
+    withPendingStyles = true,
+    adjustForImages = true
   ): void {
+    // Budops fork: the block image rules. A composition is left as the IME
+    // wrote it (its DOM is not ours until it ends).
+    let edit = requested;
+    let kind = requestedKind;
+    let caret = requestedCaret;
+    if (adjustForImages && kind !== 'composition') {
+      const adjusted = adjustEditAroundImages(this.imageEditContext(), edit);
+      if (adjusted.edit !== edit || adjusted.caret !== undefined) {
+        edit = adjusted.edit;
+        kind = 'other';
+        caret = adjusted.caret ?? caret;
+      }
+    }
     const { editStart, deletedText, insertedText } = edit;
     const text =
       this.text.slice(0, editStart) +
@@ -1719,6 +1970,15 @@ export class InputHost {
       );
       this.writeSelectionToDom();
     });
+    this.outlineSelectedImage();
+  }
+
+  // Budops fork: the selected block image is outlined.
+  private outlineSelectedImage(): void {
+    const at = this.selectedImage();
+    this.renderer.setSelectedImage(
+      at === null ? -1 : this.mapper.lineIndexAt(at)
+    );
   }
 
   private writeSelectionToDom(): void {
@@ -1851,6 +2111,7 @@ export class InputHost {
   }
 
   private emitSelectionMoved(): void {
+    this.outlineSelectedImage();
     this.emitSelection();
     this.emitState();
   }

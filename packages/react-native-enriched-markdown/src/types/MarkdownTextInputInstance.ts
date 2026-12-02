@@ -1,3 +1,5 @@
+import type { ImageState } from './InputImages';
+
 export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface StyleState {
@@ -17,6 +19,11 @@ export interface StyleState {
   heading: { isActive: boolean; level: HeadingLevel };
   unorderedList: { isActive: boolean; depth: number };
   orderedList: { isActive: boolean; depth: number };
+  /**
+   * The block image the selection is exactly on (budops fork). Absent on a
+   * platform whose input has no block images yet.
+   */
+  image?: ImageState;
 }
 
 /**
@@ -83,6 +90,20 @@ export interface MarkdownTextInputInstance<Node = unknown> {
   setLink: (url: string) => void;
   insertLink: (text: string, url: string) => void;
   insertText: (text: string) => void;
+  /**
+   * Puts a block image (`![alt](url)` on a line of its own) at the selection,
+   * replacing it; splits the line when the caret is inside text. The caret
+   * lands at the start of the line under the image. With exactly one image
+   * selected it replaces that image (a new caption). Budops fork; a no-op on a
+   * platform without block images (`inputImagesSupported`).
+   */
+  insertImage: (url: string, alt: string) => void;
+  /**
+   * Deletes the selected block image together with its line, as a second
+   * Backspace on it does. A no-op unless exactly one image is selected.
+   * Budops fork.
+   */
+  removeImage: () => void;
   insertMention: (displayText: string, url: string) => void;
   startMention: (indicator: string) => void;
   removeLink: () => void;

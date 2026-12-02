@@ -1,4 +1,4 @@
-import type { BlockRange, BlockType } from '../model/blocks';
+import type { BlockImage, BlockRange, BlockType } from '../model/blocks';
 import {
   INPUT_STYLE_TYPES,
   type FormattingRange,
@@ -128,6 +128,15 @@ export interface ParagraphProjection {
   readonly level: number;
   readonly ordinal: number;
   readonly runs: readonly StyleRun[];
+  // Set on a block image's line (budops fork).
+  readonly image?: BlockImage;
+}
+
+function sameImage(
+  a: BlockImage | undefined,
+  b: BlockImage | undefined
+): boolean {
+  return a === b || (a?.url === b?.url && a?.alt === b?.alt);
 }
 
 // Both arrays are fresh per projection and never mutated after it.
@@ -203,6 +212,7 @@ export function projectParagraphs(
       level: block?.level ?? 0,
       ordinal: block?.ordinal ?? 1,
       runs: computeStyleRuns(activeRanges, lineStart, lineEnd),
+      ...(block?.image === undefined ? {} : { image: block.image }),
     });
     lineStart = lineEnd + 1;
   }
@@ -334,15 +344,27 @@ export class ParagraphProjector {
       const blockType = block?.type ?? 'paragraph';
       const level = block?.level ?? 0;
       const ordinal = block?.ordinal ?? 1;
+      const image = block?.image;
 
       const kept = this.paragraphs[i];
       if (kept != null) {
-        paragraphs[i] =
+        if (
           kept.blockType === blockType &&
           kept.level === level &&
-          kept.ordinal === ordinal
-            ? kept
-            : { ...kept, blockType, level, ordinal };
+          kept.ordinal === ordinal &&
+          sameImage(kept.image, image)
+        ) {
+          paragraphs[i] = kept;
+        } else {
+          const { image: _previous, ...rest } = kept;
+          paragraphs[i] = {
+            ...rest,
+            blockType,
+            level,
+            ordinal,
+            ...(image === undefined ? {} : { image }),
+          };
+        }
         continue;
       }
 
@@ -362,6 +384,7 @@ export class ParagraphProjector {
         level,
         ordinal,
         runs: computeStyleRuns(activeRanges, lineStart, lineEnd),
+        ...(image === undefined ? {} : { image }),
       };
     }
 

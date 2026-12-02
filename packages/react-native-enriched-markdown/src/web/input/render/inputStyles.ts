@@ -12,6 +12,7 @@ import {
   MAX_LIST_DEPTH,
 } from '../model/blocks';
 import { inputStyleVar } from './inputStyleVariables';
+import { imageLineCss } from './ImageLine';
 
 export const ENRM_INPUT_CLASS = 'enrm-input';
 // Set with `data-selection-color` by the `selectionColor` prop. Only then
@@ -115,6 +116,7 @@ const INPUT_CSS = `
 }
 ${headingRules()}
 ${listRules()}
+${imageLineCss(ENRM_INPUT_CLASS)}
 .${ENRM_INPUT_CLASS}[data-selection-color] ::selection {
   background-color: var(${ENRM_INPUT_SELECTION_VAR});
 }

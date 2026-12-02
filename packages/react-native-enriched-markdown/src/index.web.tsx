@@ -1,5 +1,15 @@
 export { EnrichedMarkdownText, default } from './web/EnrichedMarkdownText';
 export { EnrichedMarkdownTextInput } from './EnrichedMarkdownTextInput.web';
+/** Budops fork: the web input draws block images. */
+export const inputImagesSupported: boolean = true;
+export type {
+  InputImageSource,
+  InputImageSources,
+  InputImageStyle,
+  InputImagePressEvent,
+  InputImageErrorEvent,
+  ImageState,
+} from './types/InputImages';
 export type {
   CaretRect,
   EnrichedMarkdownTextInputInstance,

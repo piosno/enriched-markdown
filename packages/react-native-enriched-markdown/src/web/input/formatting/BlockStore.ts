@@ -1,6 +1,8 @@
 import {
   ANCHORED_BLOCK_TYPES,
+  IMAGE_CHAR,
   createBlockRange,
+  type BlockImage,
   LIST_ITEM_BLOCK_TYPES,
   MAX_LIST_DEPTH,
   type BlockRange,
@@ -76,7 +78,7 @@ export function linesTouching(
 
 // What `rewriteLines` puts on a line: a block (the existing one, returned as
 // is, stays untouched), or `null` for a plain paragraph.
-export type LineBlock = Pick<BlockRange, 'type' | 'level'> | null;
+export type LineBlock = Pick<BlockRange, 'type' | 'level' | 'image'> | null;
 
 // The writes available inside `BlockStore.edit`, all against the text that
 // call was given.
@@ -85,7 +87,8 @@ export interface BlockWriter {
     type: BlockType,
     level: number,
     paragraphStart: number,
-    paragraphEnd: number
+    paragraphEnd: number,
+    image?: BlockImage
   ): void;
   removeBlock(paragraphStart: number, paragraphEnd: number): void;
   rewriteLines(
@@ -142,8 +145,8 @@ export class BlockStore {
   // throws, the normalize is skipped.
   edit(text: string, writes: (writer: BlockWriter) => void): void {
     writes({
-      setBlock: (type, level, paragraphStart, paragraphEnd) =>
-        this.setBlock(type, level, paragraphStart, paragraphEnd, text),
+      setBlock: (type, level, paragraphStart, paragraphEnd, image) =>
+        this.setBlock(type, level, paragraphStart, paragraphEnd, text, image),
       removeBlock: (paragraphStart, paragraphEnd) =>
         this.removeBlock(paragraphStart, paragraphEnd, text),
       rewriteLines: (lines, blockFor) => this.rewriteLines(lines, blockFor),
@@ -159,18 +162,24 @@ export class BlockStore {
     level: number,
     paragraphStart: number,
     paragraphEnd: number,
-    text: string
+    text: string,
+    image?: BlockImage
   ): void {
     const { start, end } = paragraphBounds(paragraphStart, paragraphEnd, text);
     const [from, to] = this.overlapWindow(start, end);
     // An anchored block (heading, list item) on an empty line is kept as a
     // zero-length anchor; other blocks need real content. `paragraphBounds`
     // never returns an inverted range, so `end === start` is the empty line.
-    if (end > start || ANCHORED_BLOCK_TYPES.has(type)) {
+    // A block image needs its line to hold exactly its character.
+    const valid =
+      type === 'image'
+        ? image !== undefined && text.slice(start, end) === IMAGE_CHAR
+        : end > start || ANCHORED_BLOCK_TYPES.has(type);
+    if (valid) {
       this.ranges.splice(
         from,
         to - from,
-        createBlockRange(type, start, end, level)
+        createBlockRange(type, start, end, level, image)
       );
     } else {
       this.ranges.splice(from, to - from);
@@ -208,6 +217,12 @@ export class BlockStore {
       }
       const candidate = cursor < to ? this.ranges[cursor]! : null;
       const existing = candidate?.start === line.start ? candidate : null;
+      // Budops fork: a block image is its line; heading and list toggles
+      // pass over it.
+      if (existing?.type === 'image') {
+        written.push(existing);
+        continue;
+      }
       const block = blockFor(line, existing);
       if (block === null) {
         continue;
@@ -219,7 +234,13 @@ export class BlockStore {
         ANCHORED_BLOCK_TYPES.has(block.type)
       ) {
         written.push(
-          createBlockRange(block.type, line.start, line.end, block.level)
+          createBlockRange(
+            block.type,
+            line.start,
+            line.end,
+            block.level,
+            block.image
+          )
         );
       }
     }
@@ -265,7 +286,13 @@ export class BlockStore {
       const isEmptyLine = line.end === line.start;
       if (
         (isEmptyLine && !ANCHORED_BLOCK_TYPES.has(range.type)) ||
-        line.start <= previousEnd
+        line.start <= previousEnd ||
+        // A block image lives only on a line holding exactly its character;
+        // the edit rules keep text off that line, so this only drops a block
+        // whose character went.
+        (range.type === 'image' &&
+          (range.image === undefined ||
+            text.slice(line.start, line.end) !== IMAGE_CHAR))
       ) {
         // Deliberately silent: a heading anchor and the block it merges into
         // can briefly share a start after a line-join.

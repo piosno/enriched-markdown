@@ -35,7 +35,10 @@ describe('input stylesheet', () => {
           rule.style.getPropertyValue('position') !== ''
       )
       // Markers are absolutely positioned against their line; that is fine.
-      .filter((rule) => !rule.selectorText.endsWith('::before'));
+      .filter((rule) => !rule.selectorText.endsWith('::before'))
+      // Budops fork: what is positioned inside a block image's own element
+      // never changes how its line is laid out.
+      .filter((rule) => !rule.selectorText.includes('.enrm-image'));
     expect(blockOnly.map((rule) => rule.selectorText)).toEqual([]);
   });
 

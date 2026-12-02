@@ -46,6 +46,10 @@ export function normalizeFormattingRanges(
 // break the list's numbering and nesting around it; the line's text stays
 // either way.
 function blockPriority(type: BlockType): number {
+  // A block image is its line: nothing else can claim it.
+  if (type === 'image') {
+    return 3;
+  }
   if (LIST_ITEM_BLOCK_TYPES.has(type)) {
     return 2;
   }

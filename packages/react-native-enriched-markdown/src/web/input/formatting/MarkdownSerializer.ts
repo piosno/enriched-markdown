@@ -9,8 +9,10 @@ import {
 } from '../utils';
 import {
   HEADING_BLOCK_TYPES,
+  IMAGE_CHAR_CODE,
   LIST_ITEM_BLOCK_TYPES,
   MAX_LIST_DEPTH,
+  type BlockImage,
   type BlockRange,
 } from '../model/blocks';
 import type { FormattingRange, InputStyleType } from '../model/inlineStyles';
@@ -55,6 +57,68 @@ function linkDestination(url: string): string {
     return escaped;
   }
   return `<${escaped.replaceAll('<', '\\<').replaceAll('>', '\\>')}>`;
+}
+
+// Budops fork: the Markdown of a block image. `alt` keeps to one line and
+// holds no brackets, so the line reads back as the same image.
+export function imageMarkdown(image: BlockImage): string {
+  const alt = image.alt.replace(/[[\]\r\n]/g, ' ');
+  return `![${alt}](${linkDestination(image.url)})`;
+}
+
+// What stands in for each U+FFFC of the text: a block image's Markdown, or
+// nothing for a character no image block claims (pasted from elsewhere). Null
+// when the text holds none, the common case.
+function imageReplacements(
+  text: string,
+  blockRanges: readonly BlockRange[]
+): Map<number, string> | null {
+  if (text.indexOf('\uFFFC') === -1) {
+    return null;
+  }
+  const replacements = new Map<number, string>();
+  for (
+    let at = text.indexOf('\uFFFC');
+    at !== -1;
+    at = text.indexOf('\uFFFC', at + 1)
+  ) {
+    replacements.set(at, '');
+  }
+  for (const block of blockRanges) {
+    if (
+      block.type === 'image' &&
+      block.image !== undefined &&
+      text.charCodeAt(block.start) === IMAGE_CHAR_CODE
+    ) {
+      replacements.set(block.start, imageMarkdown(block.image));
+    }
+  }
+  return replacements;
+}
+
+// Styles never cover an image character: split each range around it.
+function withoutImageCharacters(
+  ranges: readonly FormattingRange[],
+  replacements: ReadonlyMap<number, string>
+): FormattingRange[] {
+  const positions = [...replacements.keys()].sort((a, b) => a - b);
+  const result: FormattingRange[] = [];
+  for (const range of ranges) {
+    let start = range.start;
+    for (const at of positions) {
+      if (at < start || at >= range.end) {
+        continue;
+      }
+      if (at > start) {
+        result.push({ ...range, start, end: at });
+      }
+      start = at + 1;
+    }
+    if (range.end > start) {
+      result.push({ ...range, start, end: range.end });
+    }
+  }
+  return result;
 }
 
 function closingDelimiter(
@@ -176,9 +240,17 @@ export function serializeInline(
   text: string,
   ranges: readonly FormattingRange[]
 ): string {
+  const replacements = imageReplacements(text, []);
+  const kept =
+    replacements === null
+      ? ranges
+      : withoutImageCharacters(ranges, replacements);
   return writeMarkdown(
     text,
-    ranges.length === 0 ? [] : inlineEvents(text, ranges, lineStartsOf(text))
+    kept.length === 0 ? [] : inlineEvents(text, kept, lineStartsOf(text)),
+    [],
+    [],
+    replacements
   );
 }
 
@@ -465,7 +537,8 @@ function writeMarkdown(
   text: string,
   events: readonly BoundaryEvent[],
   lineStarts: readonly number[] = [],
-  linePrefixes: readonly (string | undefined)[] = []
+  linePrefixes: readonly (string | undefined)[] = [],
+  replacements: ReadonlyMap<number, string> | null = null
 ): string {
   let markdown = '';
   let written = 0;
@@ -474,9 +547,14 @@ function writeMarkdown(
     markdownEscapePositions(text),
     text,
     events
-  );
+  ).filter((at) => replacements?.has(at) !== true);
   let nextEscape = 0;
-  const copyText = (end: number) => {
+  // Budops fork: each replaced character (a U+FFFC) is written as its
+  // replacement instead.
+  const replaced =
+    replacements === null ? [] : [...replacements.keys()].sort((a, b) => a - b);
+  let nextReplaced = 0;
+  const copyPlain = (end: number) => {
     for (
       ;
       nextEscape < escapes.length && escapes[nextEscape]! < end;
@@ -490,6 +568,19 @@ function writeMarkdown(
       markdown += text.slice(written, end);
       written = end;
     }
+  };
+  const copyText = (end: number) => {
+    for (
+      ;
+      nextReplaced < replaced.length && replaced[nextReplaced]! < end;
+      nextReplaced++
+    ) {
+      const at = replaced[nextReplaced]!;
+      copyPlain(at);
+      markdown += replacements!.get(at)!;
+      written = at + 1;
+    }
+    copyPlain(end);
   };
   const copyTo = (position: number) => {
     for (
@@ -603,11 +694,17 @@ export function serialize(
     }
   }
 
+  const replacements = imageReplacements(text, blockRanges);
+  const kept =
+    replacements === null
+      ? ranges
+      : withoutImageCharacters(ranges, replacements);
   return writeMarkdown(
     text,
-    ranges.length === 0 ? [] : inlineEvents(text, ranges, lineStarts),
+    kept.length === 0 ? [] : inlineEvents(text, kept, lineStarts),
     lineStarts,
-    linePrefixes
+    linePrefixes,
+    replacements
   );
 }
 
@@ -643,6 +740,8 @@ export function markdownLinePrefix(
 ): string {
   switch (block.type) {
     case 'paragraph':
+    // A block image's whole line is written by `serialize`.
+    case 'image':
       return '';
     case 'unordered-list-item':
       return listIndent(block.level, parentContentColumn) + '- ';

@@ -48,6 +48,15 @@ export {
 } from './accessibilityLabelDefaults';
 
 export { EnrichedMarkdownTextInput } from './EnrichedMarkdownTextInput';
+export { inputImagesSupported } from './inputImages';
+export type {
+  InputImageSource,
+  InputImageSources,
+  InputImageStyle,
+  InputImagePressEvent,
+  InputImageErrorEvent,
+  ImageState,
+} from './types/InputImages';
 export type {
   EnrichedMarkdownTextInputProps,
   EnrichedMarkdownTextInputInstance,

@@ -2,6 +2,7 @@ import {
   createBlockRange,
   HEADING_BLOCK_TYPES,
   LIST_ITEM_BLOCK_TYPES,
+  type BlockImage,
   type BlockRange,
   type BlockType,
 } from '../model/blocks';
@@ -33,6 +34,8 @@ interface PackedSnapshot {
   // [type, start, end, level] per range. `ordinal` is left out: the store
   // recomputes it on the way back in.
   blocks: Int32Array;
+  // Block images' url and alt by range index (budops fork).
+  images: Map<number, BlockImage> | null;
   selection: RangeBounds;
   backward: boolean;
 }
@@ -72,6 +75,7 @@ const BLOCK_TYPES: readonly BlockType[] = [
   'paragraph',
   ...HEADING_BLOCK_TYPES,
   ...LIST_ITEM_BLOCK_TYPES,
+  'image',
 ];
 
 function pack(snapshot: ModelSnapshot): PackedSnapshot {
@@ -88,16 +92,22 @@ function pack(snapshot: ModelSnapshot): PackedSnapshot {
     }
   });
   const packedBlocks = new Int32Array(blocks.length * 4);
+  let images: Map<number, BlockImage> | null = null;
   blocks.forEach((range, i) => {
     packedBlocks[i * 4] = BLOCK_TYPES.indexOf(range.type);
     packedBlocks[i * 4 + 1] = range.start;
     packedBlocks[i * 4 + 2] = range.end;
     packedBlocks[i * 4 + 3] = range.level;
+    if (range.image !== undefined) {
+      images ??= new Map();
+      images.set(i, { url: range.image.url, alt: range.image.alt });
+    }
   });
   return {
     formatting: packedFormatting,
     urls,
     blocks: packedBlocks,
+    images,
     selection: { ...snapshot.selection },
     backward: snapshot.backward,
   };
@@ -122,7 +132,8 @@ function unpack(packed: PackedSnapshot): ModelSnapshot {
         BLOCK_TYPES[packed.blocks[i * 4]!]!,
         packed.blocks[i * 4 + 1]!,
         packed.blocks[i * 4 + 2]!,
-        packed.blocks[i * 4 + 3]!
+        packed.blocks[i * 4 + 3]!,
+        packed.images?.get(i)
       )
     );
   }

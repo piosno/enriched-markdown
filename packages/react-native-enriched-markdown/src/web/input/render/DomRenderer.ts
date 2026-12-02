@@ -7,6 +7,12 @@ import {
   type StyleRun,
 } from './InputProjection';
 import { isDev } from '../../../utils/isDev';
+import {
+  IMAGE_ELEMENT_CLASS,
+  NO_IMAGE_OPTIONS,
+  patchImageLine,
+  type ImageRenderOptions,
+} from './ImageLine';
 
 const LOG_PREFIX = '[EnrichedMarkdown - DomRenderer]';
 
@@ -32,6 +38,9 @@ export class DomRenderer {
   // Lines something other than this renderer wrote into (an IME), patched on
   // the next render whether or not the model changed there.
   private readonly dirtyLines = new Set<HTMLElement>();
+  // Budops fork: what block images show, and the one drawn as selected.
+  private imageOptions: ImageRenderOptions = NO_IMAGE_OPTIONS;
+  private selectedImageLine: HTMLElement | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -72,6 +81,35 @@ export class DomRenderer {
       node.parentNode === this.root
       ? index
       : -1;
+  }
+
+  // New image sources or captions: only the image lines are patched, the
+  // text and the caret stay as they are.
+  setImageOptions(options: ImageRenderOptions): void {
+    this.imageOptions = options;
+    const document = this.root.ownerDocument;
+    this.renderedParagraphs.forEach((paragraph, index) => {
+      const line = this.lines[index];
+      if (paragraph.blockType === 'image' && line !== undefined) {
+        patchImageLine(document, line, paragraph, options);
+      }
+    });
+  }
+
+  // Outlines the image on line `index` (-1: none).
+  setSelectedImage(index: number): void {
+    const line =
+      index >= 0 && this.renderedParagraphs[index]?.blockType === 'image'
+        ? (this.lines[index] ?? null)
+        : null;
+    const element = line?.querySelector(`.${IMAGE_ELEMENT_CLASS}`) ?? null;
+    const previous =
+      this.selectedImageLine?.querySelector(`.${IMAGE_ELEMENT_CLASS}`) ?? null;
+    if (previous !== null && previous !== element) {
+      previous.removeAttribute('data-selected');
+    }
+    element?.setAttribute('data-selected', '');
+    this.selectedImageLine = line;
   }
 
   markLinesDirty(from: number, to: number): void {
@@ -123,7 +161,12 @@ export class DomRenderer {
     const inserted = freshPairs - patched;
 
     for (let i = 0; i < patched; i++) {
-      patchParagraph(document, this.lines[start + i]!, paragraphs[start + i]!);
+      patchParagraph(
+        document,
+        this.lines[start + i]!,
+        paragraphs[start + i]!,
+        this.imageOptions
+      );
     }
 
     const spliceAt = start + patched;
@@ -136,7 +179,11 @@ export class DomRenderer {
       const fragment = document.createDocumentFragment();
       const fresh: HTMLElement[] = [];
       for (let i = 0; i < inserted; i++) {
-        const line = createParagraph(document, paragraphs[spliceAt + i]!);
+        const line = createParagraph(
+          document,
+          paragraphs[spliceAt + i]!,
+          this.imageOptions
+        );
         fragment.appendChild(line);
         fresh.push(line);
       }
@@ -159,7 +206,7 @@ export class DomRenderer {
     for (const line of this.dirtyLines) {
       const index = this.indexOfLine(line);
       if (index !== -1) {
-        patchParagraph(document, line, paragraphs[index]!);
+        patchParagraph(document, line, paragraphs[index]!, this.imageOptions);
       }
     }
     this.dirtyLines.clear();
@@ -262,6 +309,8 @@ function sameParagraph(
   return (
     previous.blockType === next.blockType &&
     previous.level === next.level &&
+    previous.image?.url === next.image?.url &&
+    previous.image?.alt === next.image?.alt &&
     previous.text === next.text &&
     previous.runs.length === next.runs.length &&
     previous.runs.every((run, i) => sameRun(run, next.runs[i]!))
@@ -282,19 +331,29 @@ export function classNameFor(styles: StyleRun['styles']): string {
 
 function createParagraph(
   document: Document,
-  paragraph: ParagraphProjection
+  paragraph: ParagraphProjection,
+  imageOptions: ImageRenderOptions
 ): HTMLElement {
   const element = document.createElement('div');
-  patchParagraph(document, element, paragraph);
+  patchParagraph(document, element, paragraph, imageOptions);
   return element;
 }
 
 function patchParagraph(
   document: Document,
   element: HTMLElement,
-  paragraph: ParagraphProjection
+  paragraph: ParagraphProjection,
+  imageOptions: ImageRenderOptions
 ): void {
   patchBlockAttributes(element, paragraph);
+
+  if (paragraph.blockType === 'image') {
+    patchImageLine(document, element, paragraph, imageOptions);
+    return;
+  }
+  if (element.hasAttribute('data-caption')) {
+    element.removeAttribute('data-caption');
+  }
 
   if (paragraph.runs.length === 0) {
     // The <br> gives an empty paragraph height and a caret spot.

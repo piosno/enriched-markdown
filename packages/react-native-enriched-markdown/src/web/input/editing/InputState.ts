@@ -1,6 +1,6 @@
 import type { BlockStore } from '../formatting/BlockStore';
 import type { FormattingStore } from '../formatting/FormattingStore';
-import { isHeading } from '../model/blocks';
+import { IMAGE_CHAR_CODE, isHeading, isImageBlock } from '../model/blocks';
 import type { FormattingRange } from '../model/inlineStyles';
 import type { RangeBounds } from '../model/rangeBounds';
 import type { TypingAttributesController } from './TypingAttributesController';
@@ -15,6 +15,8 @@ export interface InputState {
   heading: { isActive: boolean; level: number };
   unorderedList: { isActive: boolean; depth: number };
   orderedList: { isActive: boolean; depth: number };
+  // Budops fork: the block image the selection is exactly on.
+  image: { isActive: boolean; url: string; alt: string; start: number };
 }
 
 // The link the state describes: the one covering the selection's first
@@ -87,11 +89,27 @@ export function buildInputState(
   const headingLevel = isHeading(block) ? block.level : 0;
   const unordered = block?.type === 'unordered-list-item';
   const ordered = block?.type === 'ordered-list-item';
+  const image =
+    selection.end === selection.start + 1 &&
+    text.charCodeAt(selection.start) === IMAGE_CHAR_CODE &&
+    isImageBlock(block) &&
+    block.start === selection.start
+      ? block.image
+      : null;
   return {
     ...inlineStates(formattingStore, typing, selection, text),
     heading: { isActive: headingLevel > 0, level: headingLevel },
     unorderedList: { isActive: unordered, depth: unordered ? block.level : 0 },
     orderedList: { isActive: ordered, depth: ordered ? block.level : 0 },
+    image:
+      image === null
+        ? { isActive: false, url: '', alt: '', start: -1 }
+        : {
+            isActive: true,
+            url: image.url,
+            alt: image.alt,
+            start: selection.start,
+          },
   };
 }
 
@@ -107,6 +125,7 @@ const INPUT_STATE_KEYS = Object.keys({
   heading: true,
   unorderedList: true,
   orderedList: true,
+  image: true,
 } satisfies Record<keyof InputState, true>) as (keyof InputState)[];
 
 export function sameInputState(a: InputState, b: InputState): boolean {

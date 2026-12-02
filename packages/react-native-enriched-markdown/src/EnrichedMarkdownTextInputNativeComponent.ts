@@ -91,6 +91,42 @@ export interface OnChangeStateEvent {
   heading: { isActive: boolean; level: CodegenTypes.Int32 };
   unorderedList: { isActive: boolean; depth: CodegenTypes.Int32 };
   orderedList: { isActive: boolean; depth: CodegenTypes.Int32 };
+  /** Budops fork: the block image the selection is exactly on. */
+  image: {
+    isActive: boolean;
+    url: string;
+    alt: string;
+    start: CodegenTypes.Int32;
+  };
+}
+
+// Budops fork: block images (a line holding only `![alt](url)`).
+export interface OnImagePressEvent {
+  url: string;
+  alt: string;
+  start: CodegenTypes.Int32;
+}
+
+export interface OnImageErrorEvent {
+  url: string;
+}
+
+/** One entry of `imageSources`; `""` and `0` mean "not given". */
+export interface NativeInputImageSource {
+  url: string;
+  uri: string;
+  label: string;
+  aspectRatio: CodegenTypes.Float;
+}
+
+export interface NativeInputImageStyle {
+  maxHeight: CodegenTypes.Float;
+  borderRadius: CodegenTypes.Float;
+  placeholderColor: ColorValue;
+  labelColor: ColorValue;
+  captionColor: ColorValue;
+  captionFontSize: CodegenTypes.Float;
+  selectedBorderColor: ColorValue;
 }
 
 export interface OnRequestMarkdownResultEvent {
@@ -303,6 +339,13 @@ export interface NativeProps extends ViewProps {
    */
   writingDirection?: CodegenTypes.WithDefault<string, 'first-strong'>;
 
+  /** Budops fork: what each block image shows, by its Markdown url. */
+  imageSources?: ReadonlyArray<NativeInputImageSource>;
+  /** Budops fork: captions (`alt`) not drawn under the image. */
+  hiddenImageCaptions?: ReadonlyArray<string>;
+  /** Budops fork: how block images are drawn (always complete). */
+  imageStyle?: NativeInputImageStyle;
+
   // Events
   onChangeText?: CodegenTypes.DirectEventHandler<OnChangeTextEvent>;
   onChangeMarkdown?: CodegenTypes.DirectEventHandler<OnChangeMarkdownEvent>;
@@ -320,6 +363,8 @@ export interface NativeProps extends ViewProps {
   onChangeMention?: CodegenTypes.DirectEventHandler<OnChangeMentionEvent>;
   onEndMention?: CodegenTypes.DirectEventHandler<OnEndMentionEvent>;
   onChangeHistoryState?: CodegenTypes.DirectEventHandler<OnChangeHistoryStateEvent>;
+  onImagePress?: CodegenTypes.DirectEventHandler<OnImagePressEvent>;
+  onImageError?: CodegenTypes.DirectEventHandler<OnImageErrorEvent>;
 }
 
 type ComponentType = HostComponent<NativeProps>;
@@ -356,6 +401,12 @@ interface NativeCommands {
     url: string
   ) => void;
   insertText: (viewRef: React.ElementRef<ComponentType>, text: string) => void;
+  insertImage: (
+    viewRef: React.ElementRef<ComponentType>,
+    url: string,
+    alt: string
+  ) => void;
+  removeImage: (viewRef: React.ElementRef<ComponentType>) => void;
   insertMention: (
     viewRef: React.ElementRef<ComponentType>,
     displayText: string,
@@ -398,6 +449,8 @@ export const Commands: NativeCommands = codegenNativeCommands<NativeCommands>({
     'setLink',
     'insertLink',
     'insertText',
+    'insertImage',
+    'removeImage',
     'insertMention',
     'startMention',
     'removeLink',

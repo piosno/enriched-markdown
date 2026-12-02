@@ -348,6 +348,26 @@ class EnrichedMarkdownTextInputManager :
     view.setLinkRegex(config)
   }
 
+  // Budops fork: block images. The Android input draws none yet (`inputImagesSupported` is false), so these props
+  // are accepted and ignored.
+  @ReactProp(name = "imageSources")
+  override fun setImageSources(
+    view: EnrichedMarkdownTextInputView?,
+    value: ReadableArray?,
+  ) = Unit
+
+  @ReactProp(name = "hiddenImageCaptions")
+  override fun setHiddenImageCaptions(
+    view: EnrichedMarkdownTextInputView?,
+    value: ReadableArray?,
+  ) = Unit
+
+  @ReactProp(name = "imageStyle")
+  override fun setImageStyle(
+    view: EnrichedMarkdownTextInputView?,
+    value: ReadableMap?,
+  ) = Unit
+
   @ReactProp(name = "mentionIndicators")
   override fun setMentionIndicators(
     view: EnrichedMarkdownTextInputView?,
@@ -488,6 +508,16 @@ class EnrichedMarkdownTextInputManager :
       view?.insertTextAtCursor(text)
     }
   }
+
+  // Budops fork: block images. The Android input draws none yet (`inputImagesSupported` is false), so the command,
+  // which JS never sends here, does nothing.
+  override fun insertImage(
+    view: EnrichedMarkdownTextInputView?,
+    url: String?,
+    alt: String?,
+  ) = Unit
+
+  override fun removeImage(view: EnrichedMarkdownTextInputView?) = Unit
 
   override fun insertMention(
     view: EnrichedMarkdownTextInputView?,
