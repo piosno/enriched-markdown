@@ -11,6 +11,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *uri;
 @property (nonatomic, copy) NSString *label;
 @property (nonatomic, assign) CGFloat aspectRatio;
+/// Budops fork: a non-empty title draws the image as a card (a link preview).
+@property (nonatomic, copy) NSString *cardTitle;
+@property (nonatomic, copy) NSString *cardSubtitle;
 - (BOOL)isEqualToSource:(nullable ENRMInputImageSource *)other;
 @end
 

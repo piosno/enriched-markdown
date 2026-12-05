@@ -85,15 +85,22 @@ export function patchImageLine(
   const caption =
     alt.trim() !== '' && !options.hiddenCaptions.has(alt) ? alt : undefined;
 
+  const card = source?.card;
   setAttribute(element, 'data-url', url);
-  setAttribute(element, 'data-label', label);
-  setAttribute(line, 'data-caption', caption);
+  // Budops fork: a card (a link preview) has no caption and no status label.
+  setAttribute(element, 'data-card', card ? '' : undefined);
+  setAttribute(element, 'data-card-title', card?.title);
+  setAttribute(element, 'data-card-subtitle', card?.subtitle || undefined);
+  setAttribute(element, 'data-label', card ? undefined : label);
+  setAttribute(line, 'data-caption', card ? undefined : caption);
   setAttribute(
     element,
     'aria-label',
-    [alt.trim() || label, uri === undefined ? label : undefined]
-      .filter((part, index, all) => part && all.indexOf(part) === index)
-      .join('. ') || undefined
+    card
+      ? [card.title, card.subtitle].filter(Boolean).join(', ') || undefined
+      : [alt.trim() || label, uri === undefined ? label : undefined]
+          .filter((part, index, all) => part && all.indexOf(part) === index)
+          .join('. ') || undefined
   );
   const ratio =
     source?.aspectRatio !== undefined && source.aspectRatio > 0
@@ -164,9 +171,9 @@ ${root} .${IMAGE_ELEMENT_CLASS} {
   -webkit-user-select: none;
   outline-offset: 2px;
 }
-${root} .${IMAGE_ELEMENT_CLASS}[data-state="placeholder"],
-${root} .${IMAGE_ELEMENT_CLASS}[data-state="loading"],
-${root} .${IMAGE_ELEMENT_CLASS}[data-state="error"] {
+${root} .${IMAGE_ELEMENT_CLASS}:not([data-card])[data-state="placeholder"],
+${root} .${IMAGE_ELEMENT_CLASS}:not([data-card])[data-state="loading"],
+${root} .${IMAGE_ELEMENT_CLASS}:not([data-card])[data-state="error"] {
   aspect-ratio: var(--enrm-image-ratio, 4 / 3);
   max-height: var(--enrm-image-max-height, 320px);
   background: var(--enrm-image-placeholder, #eef0f3);
@@ -181,8 +188,8 @@ ${root} .${PICTURE_CLASS} {
   object-fit: contain;
   background: var(--enrm-image-placeholder, #eef0f3);
 }
-${root} .${IMAGE_ELEMENT_CLASS}[data-state="loading"] .${PICTURE_CLASS},
-${root} .${IMAGE_ELEMENT_CLASS}[data-state="error"] .${PICTURE_CLASS} {
+${root} .${IMAGE_ELEMENT_CLASS}:not([data-card])[data-state="loading"] .${PICTURE_CLASS},
+${root} .${IMAGE_ELEMENT_CLASS}:not([data-card])[data-state="error"] .${PICTURE_CLASS} {
   position: absolute;
   inset: 0;
   height: 100%;
@@ -198,7 +205,7 @@ ${root} .${CHAR_CLASS} {
 }
 /* A placeholder (no picture, or one that failed): an image mark over the
    status text, centred. */
-${root} .${IMAGE_ELEMENT_CLASS}:not([data-state="loaded"])::before {
+${root} .${IMAGE_ELEMENT_CLASS}:not([data-card]):not([data-state="loaded"])::before {
   content: '';
   position: absolute;
   left: 50%;
@@ -212,7 +219,7 @@ ${root} .${IMAGE_ELEMENT_CLASS}:not([data-state="loaded"])::before {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21'/%3E%3C/svg%3E") center / contain no-repeat;
   pointer-events: none;
 }
-${root} .${IMAGE_ELEMENT_CLASS}:not([data-state="loaded"])[data-label]::after {
+${root} .${IMAGE_ELEMENT_CLASS}:not([data-card]):not([data-state="loaded"])[data-label]::after {
   content: attr(data-label);
   position: absolute;
   left: 8px;
@@ -225,7 +232,7 @@ ${root} .${IMAGE_ELEMENT_CLASS}:not([data-state="loaded"])[data-label]::after {
   pointer-events: none;
 }
 /* A picture with a status (still uploading): a strip along its bottom. */
-${root} .${IMAGE_ELEMENT_CLASS}[data-state="loaded"][data-label]::after {
+${root} .${IMAGE_ELEMENT_CLASS}:not([data-card])[data-state="loaded"][data-label]::after {
   content: attr(data-label);
   position: absolute;
   left: 0;
@@ -237,6 +244,61 @@ ${root} .${IMAGE_ELEMENT_CLASS}[data-state="loaded"][data-label]::after {
   color: #fff;
   background: rgba(17, 24, 39, 0.6);
   pointer-events: none;
+}
+/* Budops fork: a card (a link preview, as in Apple Notes): the title on one
+   line and the subtitle under it, from data attributes, and the thumbnail as a
+   48 px square on the right; without one the square shows a link mark. */
+${root} .${IMAGE_ELEMENT_CLASS}[data-card] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  grid-template-rows: auto auto;
+  align-content: center;
+  column-gap: 12px;
+  box-sizing: border-box;
+  height: 64px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--enrm-card-border, #d1d5db);
+  border-radius: 12px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 17H7A5 5 0 0 1 7 7h2'/%3E%3Cpath d='M15 7h2a5 5 0 1 1 0 10h-2'/%3E%3Cline x1='8' x2='16' y1='12' y2='12'/%3E%3C/svg%3E") calc(100% - 20px) center / 24px 24px no-repeat,
+    linear-gradient(var(--enrm-image-placeholder, #eef0f3), var(--enrm-image-placeholder, #eef0f3)) calc(100% - 8px) center / 48px 48px no-repeat,
+    var(--enrm-card-background, #ffffff);
+}
+${root} .${IMAGE_ELEMENT_CLASS}[data-card]::before {
+  content: attr(data-card-title);
+  grid-column: 1;
+  grid-row: 1;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--enrm-card-title, #111827);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+${root} .${IMAGE_ELEMENT_CLASS}[data-card]::after {
+  content: attr(data-card-subtitle);
+  grid-column: 1;
+  grid-row: 2;
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--enrm-image-caption-color, #6b7280);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+${root} .${IMAGE_ELEMENT_CLASS}[data-card] .${PICTURE_CLASS} {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  width: 48px;
+  height: 48px;
+  max-height: 48px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+${root} .${IMAGE_ELEMENT_CLASS}[data-card]:not([data-state="loaded"]) .${PICTURE_CLASS} {
+  visibility: hidden;
 }
 `;
 }

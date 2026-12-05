@@ -80,6 +80,33 @@ describe('loading and drawing', () => {
   });
 });
 
+describe('cards', () => {
+  it('draws an image with a card source as a link card, keeping its Markdown', async () => {
+    const h = await load('Taka fuga\n![](https://www.instagram.com/reel/abc/)\n![Mój opis](https://pin.it/x)');
+    h.host.setImageOptions(
+      {
+        'https://www.instagram.com/reel/abc/': {
+          uri: 'https://storage.test/t.jpg',
+          label: 'nie dla karty',
+          card: { title: 'DOM W OLIWNIKACH 5', subtitle: 'instagram.com' },
+        },
+        'https://pin.it/x': { card: { title: 'Mój opis', subtitle: 'pin.it' } },
+      },
+      []
+    );
+    const [reel, pin] = h.root.querySelectorAll<HTMLElement>('.enrm-image');
+    expect(reel!.dataset.card).toBe('');
+    expect(reel!.dataset.cardTitle).toBe('DOM W OLIWNIKACH 5');
+    expect(reel!.dataset.cardSubtitle).toBe('instagram.com');
+    expect(reel!.dataset.label).toBeUndefined();
+    expect(reel!.querySelector('img')?.getAttribute('src')).toBe('https://storage.test/t.jpg');
+    expect(reel!.getAttribute('aria-label')).toBe('DOM W OLIWNIKACH 5, instagram.com');
+    expect(pin!.parentElement?.dataset.caption).toBeUndefined();
+    expect(pin!.querySelector('img')).toBeNull();
+    expect(h.markdown()).toBe('Taka fuga\n![](https://www.instagram.com/reel/abc/)\n![Mój opis](https://pin.it/x)');
+  });
+});
+
 describe('insertImage', () => {
   it('puts the image on its own line with the caret on the line under it', async () => {
     const h = await load('abc');

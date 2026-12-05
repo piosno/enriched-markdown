@@ -13,6 +13,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) RCTUIColor *labelColor;
 @property (nonatomic, strong) RCTUIColor *captionColor;
 @property (nonatomic, strong) RCTUIColor *selectedBorderColor;
+/// Budops fork: a card (`cardTitle` set): background, hairline and title colour; the subtitle takes `captionColor`.
+@property (nonatomic, strong) RCTUIColor *cardBackgroundColor;
+@property (nonatomic, strong) RCTUIColor *cardBorderColor;
+@property (nonatomic, strong) RCTUIColor *cardTitleColor;
 
 /// The defaults of INPUT_IMAGE_STYLE_DEFAULTS (src/types/InputImages.ts).
 + (instancetype)defaultStyle;
@@ -49,6 +53,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, readonly) NSString *label;
 @property (nonatomic, assign, readonly) CGFloat aspectRatio;
 - (void)setSourceURI:(NSString *)uri label:(NSString *)label aspectRatio:(CGFloat)aspectRatio;
+
+/// Budops fork: a non-empty title draws the image as a compact card (a link
+/// preview, as in Apple Notes): the title on one line, the subtitle under it
+/// and the picture as a small square on the right, or a link mark without one.
+@property (nonatomic, copy, readonly) NSString *cardTitle;
+@property (nonatomic, copy, readonly) NSString *cardSubtitle;
+@property (nonatomic, readonly) BOOL isCard;
+- (void)setCardTitle:(NSString *)title subtitle:(NSString *)subtitle;
 
 @property (nonatomic, assign) BOOL loadingEnabled;
 /// Whether the picture is drawn (loaded, not failed).

@@ -26,6 +26,8 @@ export function normalizeInputImageSources(
       source.aspectRatio > 0
         ? source.aspectRatio
         : 0,
+    cardTitle: source.card?.title ?? '',
+    cardSubtitle: source.card?.subtitle ?? '',
   }));
 }
 
@@ -46,5 +48,12 @@ export function normalizeInputImageStyle(
     selectedBorderColor: processColor(
       style?.selectedBorderColor ?? d.selectedBorderColor
     )!,
+    cardBackgroundColor: processColor(
+      style?.cardBackgroundColor ?? d.cardBackgroundColor
+    )!,
+    cardBorderColor: processColor(
+      style?.cardBorderColor ?? d.cardBorderColor
+    )!,
+    cardTitleColor: processColor(style?.cardTitleColor ?? d.cardTitleColor)!,
   };
 }

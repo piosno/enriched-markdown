@@ -117,6 +117,9 @@ export interface NativeInputImageSource {
   uri: string;
   label: string;
   aspectRatio: CodegenTypes.Float;
+  /** Budops fork: a non-empty title draws the image as a card. */
+  cardTitle: string;
+  cardSubtitle: string;
 }
 
 export interface NativeInputImageStyle {
@@ -127,6 +130,9 @@ export interface NativeInputImageStyle {
   captionColor: ColorValue;
   captionFontSize: CodegenTypes.Float;
   selectedBorderColor: ColorValue;
+  cardBackgroundColor: ColorValue;
+  cardBorderColor: ColorValue;
+  cardTitleColor: ColorValue;
 }
 
 export interface OnRequestMarkdownResultEvent {

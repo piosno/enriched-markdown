@@ -7,7 +7,8 @@
 - (BOOL)isEqualToSource:(nullable ENRMInputImageSource *)other
 {
   return other != nil && [_uri isEqualToString:other.uri] && [_label isEqualToString:other.label] &&
-         _aspectRatio == other.aspectRatio;
+         _aspectRatio == other.aspectRatio && [(_cardTitle ?: @"") isEqualToString:(other.cardTitle ?: @"")] &&
+         [(_cardSubtitle ?: @"") isEqualToString:(other.cardSubtitle ?: @"")];
 }
 
 @end
@@ -90,7 +91,8 @@
   ENRMInputImageSource *source = _sources[attachment.url];
   attachment.style = _style;
   attachment.captionHidden = [_hiddenCaptions containsObject:attachment.alt];
-  [attachment setSourceURI:source.uri ?: @"" label:source.label ?: @"" aspectRatio:source.aspectRatio];
+  [attachment setCardTitle:source.cardTitle ?: @"" subtitle:source.cardSubtitle ?: @""];
+    [attachment setSourceURI:source.uri ?: @"" label:source.label ?: @"" aspectRatio:source.aspectRatio];
   __weak ENRMImageCoordinator *weakSelf = self;
   attachment.onPictureChange = ^(ENRMInputImageAttachment *changed, BOOL sizeChanged) {
     [weakSelf attachment:changed didChangeSize:sizeChanged];
@@ -142,6 +144,7 @@
     if (source == old || [source isEqualToSource:old]) {
       return;
     }
+    [attachment setCardTitle:source.cardTitle ?: @"" subtitle:source.cardSubtitle ?: @""];
     [attachment setSourceURI:source.uri ?: @"" label:source.label ?: @"" aspectRatio:source.aspectRatio];
     [self->_textView.layoutManager invalidateLayoutForCharacterRange:range actualCharacterRange:NULL];
     [self->_textView.layoutManager invalidateDisplayForCharacterRange:range];

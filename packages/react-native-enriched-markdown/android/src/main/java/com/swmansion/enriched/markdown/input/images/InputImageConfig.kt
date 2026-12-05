@@ -17,7 +17,12 @@ data class InputImageSource(
   val uri: String,
   val label: String,
   val aspectRatio: Float,
-)
+  /** A non-empty title draws the image as a compact card (a link preview, as in Apple Notes). */
+  val cardTitle: String = "",
+  val cardSubtitle: String = "",
+) {
+  val isCard: Boolean get() = cardTitle.isNotEmpty()
+}
 
 /** Budops fork: how block images are drawn, from the `imageStyle` prop, in px. */
 data class InputImageStyle(
@@ -28,6 +33,9 @@ data class InputImageStyle(
   val captionColor: Int,
   val captionFontSizePx: Float,
   val selectedBorderColor: Int,
+  val cardBackgroundColor: Int = Color.WHITE,
+  val cardBorderColor: Int = Color.rgb(0xD1, 0xD5, 0xDB),
+  val cardTitleColor: Int = Color.rgb(0x11, 0x18, 0x27),
 ) {
   companion object {
     // INPUT_IMAGE_STYLE_DEFAULTS in src/types/InputImages.ts; JS always sends a complete
@@ -57,6 +65,9 @@ data class InputImageStyle(
         captionColor = map.color("captionColor") ?: defaults.captionColor,
         captionFontSizePx = map.positiveFloat("captionFontSize")?.let { PixelUtil.toPixelFromSP(it) } ?: defaults.captionFontSizePx,
         selectedBorderColor = map.color("selectedBorderColor") ?: defaults.selectedBorderColor,
+        cardBackgroundColor = map.color("cardBackgroundColor") ?: defaults.cardBackgroundColor,
+        cardBorderColor = map.color("cardBorderColor") ?: defaults.cardBorderColor,
+        cardTitleColor = map.color("cardTitleColor") ?: defaults.cardTitleColor,
       )
     }
 
@@ -106,6 +117,8 @@ data class InputImageConfig(
               } else {
                 0f
               },
+            cardTitle = entry.stringOrEmpty("cardTitle"),
+            cardSubtitle = entry.stringOrEmpty("cardSubtitle"),
           )
       }
       return sources

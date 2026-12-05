@@ -135,6 +135,8 @@ static NSDictionary<NSString *, ENRMInputImageSource *> *ENRMInputImageSourcesFr
     source.uri = [[NSString alloc] initWithUTF8String:entry.uri.c_str()] ?: @"";
     source.label = [[NSString alloc] initWithUTF8String:entry.label.c_str()] ?: @"";
     source.aspectRatio = entry.aspectRatio;
+    source.cardTitle = [[NSString alloc] initWithUTF8String:entry.cardTitle.c_str()] ?: @"";
+    source.cardSubtitle = [[NSString alloc] initWithUTF8String:entry.cardSubtitle.c_str()] ?: @"";
     result[url] = source;
   }
   return result;
@@ -149,7 +151,8 @@ static bool ENRMInputImageSourcesChanged(const std::vector<T> &oldSources, const
   for (size_t index = 0; index < newSources.size(); index++) {
     const auto &a = oldSources[index];
     const auto &b = newSources[index];
-    if (a.url != b.url || a.uri != b.uri || a.label != b.label || a.aspectRatio != b.aspectRatio) {
+    if (a.url != b.url || a.uri != b.uri || a.label != b.label || a.aspectRatio != b.aspectRatio ||
+        a.cardTitle != b.cardTitle || a.cardSubtitle != b.cardSubtitle) {
       return true;
     }
   }
@@ -160,7 +163,8 @@ template <typename S> static bool ENRMInputImageStyleChanged(const S &a, const S
 {
   return a.maxHeight != b.maxHeight || a.borderRadius != b.borderRadius || a.captionFontSize != b.captionFontSize ||
          a.placeholderColor != b.placeholderColor || a.labelColor != b.labelColor || a.captionColor != b.captionColor ||
-         a.selectedBorderColor != b.selectedBorderColor;
+         a.selectedBorderColor != b.selectedBorderColor || a.cardBackgroundColor != b.cardBackgroundColor ||
+         a.cardBorderColor != b.cardBorderColor || a.cardTitleColor != b.cardTitleColor;
 }
 
 template <typename S> static ENRMInputImageStyle *ENRMInputImageStyleFromProps(const S &props)
@@ -186,6 +190,15 @@ template <typename S> static ENRMInputImageStyle *ENRMInputImageStyleFromProps(c
   }
   if (isColorMeaningful(props.selectedBorderColor)) {
     style.selectedBorderColor = RCTUIColorFromSharedColor(props.selectedBorderColor);
+  }
+  if (isColorMeaningful(props.cardBackgroundColor)) {
+    style.cardBackgroundColor = RCTUIColorFromSharedColor(props.cardBackgroundColor);
+  }
+  if (isColorMeaningful(props.cardBorderColor)) {
+    style.cardBorderColor = RCTUIColorFromSharedColor(props.cardBorderColor);
+  }
+  if (isColorMeaningful(props.cardTitleColor)) {
+    style.cardTitleColor = RCTUIColorFromSharedColor(props.cardTitleColor);
   }
   return style;
 }

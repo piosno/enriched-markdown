@@ -76,6 +76,21 @@ class InputImageSpan(
       textSize = sp(12f)
     }
 
+  // A card (a link preview): fixed height, thumbnail on the right.
+  private val isCard: Boolean = source?.isCard == true
+  private val cardTitlePaint =
+    TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = this@InputImageSpan.style.cardTitleColor
+      textSize = sp(15f)
+      isFakeBoldText = false
+      typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+    }
+  private val cardSubtitlePaint =
+    TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = this@InputImageSpan.style.captionColor
+      textSize = sp(13f)
+    }
+
   private val box = RectF()
   private val clip = Path()
   private val iconPath = Path()
@@ -135,6 +150,7 @@ class InputImageSpan(
 
   /** The whole line: padding, picture box, caption. */
   fun totalHeight(width: Int = width()): Int {
+    if (isCard) return ceil(verticalPaddingPx * 2 + CARD_HEIGHT_DP * density).toInt()
     var height = verticalPaddingPx * 2 + boxHeight(width)
     captionLayout(width)?.let { height += captionGapPx + it.height }
     return ceil(height).toInt()
@@ -172,6 +188,10 @@ class InputImageSpan(
     paint: Paint,
   ) {
     val width = width()
+    if (isCard) {
+      drawCard(canvas, text, start, end, x, top, width)
+      return
+    }
     val boxTop = top + verticalPaddingPx
     box.set(x, boxTop, x + width, boxTop + boxHeight(width))
     val radius = style.borderRadiusPx
@@ -203,6 +223,93 @@ class InputImageSpan(
       layout.draw(canvas)
       canvas.restore()
     }
+  }
+
+  // A link preview as a compact card: a rounded box with a hairline, the title on one line
+  // and the subtitle under it, the picture as a square on the right (cropped to fill), or a
+  // link mark on the placeholder.
+  private fun drawCard(
+    canvas: Canvas,
+    text: CharSequence?,
+    start: Int,
+    end: Int,
+    x: Float,
+    top: Int,
+    width: Int,
+  ) {
+    val radius = CARD_RADIUS_DP * density
+    val boxTop = top + verticalPaddingPx
+    box.set(x + 0.5f, boxTop + 0.5f, x + width - 0.5f, boxTop + CARD_HEIGHT_DP * density - 0.5f)
+    fillPaint.color = style.cardBackgroundColor
+    canvas.drawRoundRect(box, radius, radius, fillPaint)
+    strokePaint.color = style.cardBorderColor
+    strokePaint.strokeWidth = 1 * density
+    canvas.drawRoundRect(box, radius, radius, strokePaint)
+
+    val side = CARD_THUMBNAIL_DP * density
+    val padding = CARD_PADDING_DP * density
+    val thumb = RectF(box.right - padding - side, box.centerY() - side / 2, box.right - padding, box.centerY() + side / 2)
+    val thumbRadius = 6 * density
+    clip.reset()
+    clip.addRoundRect(thumb, thumbRadius, thumbRadius, Path.Direction.CW)
+    canvas.save()
+    canvas.clipPath(clip)
+    fillPaint.color = style.placeholderColor
+    canvas.drawRect(thumb, fillPaint)
+    val bitmap = host?.bitmapFor(uri)
+    if (bitmap != null && !bitmap.isRecycled) {
+      val scale = maxOf(side / bitmap.width, side / bitmap.height)
+      val w = bitmap.width * scale
+      val h = bitmap.height * scale
+      canvas.drawBitmap(bitmap, null, RectF(thumb.centerX() - w / 2, thumb.centerY() - h / 2, thumb.centerX() + w / 2, thumb.centerY() + h / 2), bitmapPaint)
+    } else {
+      drawLinkMark(canvas, thumb.centerX(), thumb.centerY(), 22 * density)
+    }
+    canvas.restore()
+
+    val left = box.left + 12 * density
+    val textWidth = (thumb.left - 12 * density - left).coerceAtLeast(1f)
+    val title = TextUtils.ellipsize(source?.cardTitle.orEmpty(), cardTitlePaint, textWidth, TextUtils.TruncateAt.END)
+    val subtitleText = source?.cardSubtitle.orEmpty()
+    val titleMetrics = cardTitlePaint.fontMetrics
+    val subtitleMetrics = cardSubtitlePaint.fontMetrics
+    val titleHeight = titleMetrics.descent - titleMetrics.ascent
+    val subtitleHeight = if (subtitleText.isEmpty()) 0f else subtitleMetrics.descent - subtitleMetrics.ascent + 2 * density
+    val textTop = box.centerY() - (titleHeight + subtitleHeight) / 2
+    canvas.drawText(title, 0, title.length, left, textTop - titleMetrics.ascent, cardTitlePaint)
+    if (subtitleText.isNotEmpty()) {
+      val subtitle = TextUtils.ellipsize(subtitleText, cardSubtitlePaint, textWidth, TextUtils.TruncateAt.END)
+      canvas.drawText(subtitle, 0, subtitle.length, left, textTop + titleHeight + 2 * density - subtitleMetrics.ascent, cardSubtitlePaint)
+    }
+
+    if (isSelected(text, start, end)) {
+      val strokeWidth = 2 * density
+      strokePaint.color = style.selectedBorderColor
+      strokePaint.strokeWidth = strokeWidth
+      val inset = strokeWidth / 2
+      canvas.drawRoundRect(RectF(box.left + inset, box.top + inset, box.right - inset, box.bottom - inset), radius, radius, strokePaint)
+    }
+  }
+
+  // The "link" glyph (two rounded halves and a bar, 24 units), stroked.
+  private fun drawLinkMark(
+    canvas: Canvas,
+    centerX: Float,
+    centerY: Float,
+    size: Float,
+  ) {
+    val unit = size / 24f
+    strokePaint.color = style.labelColor
+    strokePaint.alpha = (Color.alpha(style.labelColor) * 0.7f).roundToInt()
+    strokePaint.strokeWidth = 2 * unit
+    strokePaint.strokeCap = Paint.Cap.ROUND
+    canvas.save()
+    canvas.translate(centerX - size / 2, centerY - size / 2)
+    canvas.drawRoundRect(RectF(2 * unit, 7 * unit, 12 * unit, 17 * unit), 5 * unit, 5 * unit, strokePaint)
+    canvas.drawRoundRect(RectF(12 * unit, 7 * unit, 22 * unit, 17 * unit), 5 * unit, 5 * unit, strokePaint)
+    canvas.drawLine(8 * unit, 12 * unit, 16 * unit, 12 * unit, strokePaint)
+    canvas.restore()
+    strokePaint.alpha = 255
   }
 
   private fun drawPicture(
@@ -298,6 +405,9 @@ class InputImageSpan(
    * picture.
    */
   override fun getContentDescription(): CharSequence? {
+    if (isCard) {
+      return listOf(source?.cardTitle.orEmpty(), source?.cardSubtitle.orEmpty()).filter { it.isNotEmpty() }.joinToString(", ").ifEmpty { null }
+    }
     val loaded = host?.bitmapFor(uri) != null
     val parts =
       listOf(alt.trim().ifEmpty { label }, if (loaded) "" else label)
@@ -308,6 +418,10 @@ class InputImageSpan(
 
   private companion object {
     const val DEFAULT_ASPECT_RATIO = 4f / 3f
+    const val CARD_HEIGHT_DP = 64f
+    const val CARD_THUMBNAIL_DP = 48f
+    const val CARD_PADDING_DP = 8f
+    const val CARD_RADIUS_DP = 12f
     val STRIP_COLOR = Color.argb(153, 17, 24, 39)
 
     fun buildLayout(

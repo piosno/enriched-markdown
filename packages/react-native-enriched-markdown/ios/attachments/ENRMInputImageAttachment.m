@@ -12,6 +12,13 @@ static const CGFloat kENRMSymbolLift = 12.0;
 static const CGFloat kENRMPlaceholderLabelFontSize = 13.0;
 static const CGFloat kENRMStripFontSize = 12.0;
 static const CGFloat kENRMSelectedBorderWidth = 2.0;
+// Budops fork: a card (a link preview).
+static const CGFloat kENRMCardHeight = 64.0;
+static const CGFloat kENRMCardThumbnail = 48.0;
+static const CGFloat kENRMCardPadding = 8.0;
+static const CGFloat kENRMCardRadius = 12.0;
+static const CGFloat kENRMCardThumbnailRadius = 6.0;
+static const CGFloat kENRMCardDecodeSize = 160.0;
 // A line narrower than this was laid out before the view had a width.
 static const CGFloat kENRMFallbackWidth = 320.0;
 static const CGFloat kENRMMaxWidth = 4096.0;
@@ -30,6 +37,9 @@ static const CGFloat kENRMMaxWidth = 4096.0;
   style.labelColor = [RCTUIColor colorWithRed:0x4B / 255.0 green:0x55 / 255.0 blue:0x63 / 255.0 alpha:1];
   style.captionColor = [RCTUIColor colorWithRed:0x6B / 255.0 green:0x72 / 255.0 blue:0x80 / 255.0 alpha:1];
   style.selectedBorderColor = [RCTUIColor colorWithRed:0x25 / 255.0 green:0x63 / 255.0 blue:0xEB / 255.0 alpha:1];
+  style.cardBackgroundColor = [RCTUIColor whiteColor];
+  style.cardBorderColor = [RCTUIColor colorWithRed:0xD1 / 255.0 green:0xD5 / 255.0 blue:0xDB / 255.0 alpha:1];
+  style.cardTitleColor = [RCTUIColor colorWithRed:0x11 / 255.0 green:0x18 / 255.0 blue:0x27 / 255.0 alpha:1];
   return style;
 }
 
@@ -38,7 +48,9 @@ static const CGFloat kENRMMaxWidth = 4096.0;
   return other != nil && _maxHeight == other.maxHeight && _borderRadius == other.borderRadius &&
          _captionFontSize == other.captionFontSize && [_placeholderColor isEqual:other.placeholderColor] &&
          [_labelColor isEqual:other.labelColor] && [_captionColor isEqual:other.captionColor] &&
-         [_selectedBorderColor isEqual:other.selectedBorderColor];
+         [_selectedBorderColor isEqual:other.selectedBorderColor] &&
+         [_cardBackgroundColor isEqual:other.cardBackgroundColor] && [_cardBorderColor isEqual:other.cardBorderColor] &&
+         [_cardTitleColor isEqual:other.cardTitleColor];
 }
 
 @end
@@ -241,8 +253,27 @@ static void ENRMLoadInputPicture(NSString *uri, CGFloat width, CGFloat maxHeight
     _style = style;
     _uri = @"";
     _label = @"";
+    _cardTitle = @"";
+    _cardSubtitle = @"";
   }
   return self;
+}
+
+- (BOOL)isCard
+{
+  return _cardTitle.length > 0;
+}
+
+- (void)setCardTitle:(NSString *)title subtitle:(NSString *)subtitle
+{
+  NSString *newTitle = title ?: @"";
+  NSString *newSubtitle = subtitle ?: @"";
+  if ([newTitle isEqualToString:_cardTitle] && [newSubtitle isEqualToString:_cardSubtitle]) {
+    return;
+  }
+  _cardTitle = [newTitle copy];
+  _cardSubtitle = [newSubtitle copy];
+  [self invalidateRendering];
 }
 
 - (void)setAlt:(NSString *)alt
@@ -323,6 +354,12 @@ static void ENRMLoadInputPicture(NSString *uri, CGFloat width, CGFloat maxHeight
   }
   // Before the first layout the line is at most as wide as the screen.
   CGFloat width = _lastWidth > 0 ? _lastWidth : MAX(RCTScreenSize().width, kENRMFallbackWidth);
+  CGFloat maxHeight = _style.maxHeight;
+  if (self.isCard) {
+    // A card's thumbnail is a small square: decoded small enough to crop sharply.
+    width = kENRMCardDecodeSize;
+    maxHeight = kENRMCardDecodeSize;
+  }
   // A picture decoded for a much narrower line is decoded again.
   if (_picture != nil && width <= _picture.decodedWidth * 1.25) {
     return;
@@ -330,7 +367,7 @@ static void ENRMLoadInputPicture(NSString *uri, CGFloat width, CGFloat maxHeight
   _loading = YES;
   NSString *uri = _uri;
   __weak ENRMInputImageAttachment *weakSelf = self;
-  ENRMLoadInputPicture(uri, width, _style.maxHeight,
+  ENRMLoadInputPicture(uri, width, maxHeight,
                        ^(ENRMInputPicture *_Nullable picture) { [weakSelf didLoadPicture:picture forURI:uri]; });
 #endif
 }
@@ -412,6 +449,9 @@ static void ENRMLoadInputPicture(NSString *uri, CGFloat width, CGFloat maxHeight
 
 - (CGFloat)heightForWidth:(CGFloat)width
 {
+  if (self.isCard) {
+    return kENRMCardHeight;
+  }
   return [self pictureHeightForWidth:width] + [self captionHeightForWidth:width];
 }
 
@@ -432,7 +472,7 @@ static CGFloat ENRMUsableWidth(CGFloat proposed)
   if (width != _lastWidth && lineFrag.size.width > 1) {
     BOOL wider = width > _lastWidth;
     _lastWidth = width;
-    if (wider && _picture != nil && width > _picture.decodedWidth * 1.25) {
+    if (wider && !self.isCard && _picture != nil && width > _picture.decodedWidth * 1.25) {
       // Out of layout: a sharper decode reports back through onPictureChange.
       dispatch_async(dispatch_get_main_queue(), ^{ [self loadIfNeeded]; });
     }
@@ -452,8 +492,8 @@ static CGFloat ENRMUsableWidth(CGFloat proposed)
   if (size.width <= 0 || size.height <= 0) {
     return nil;
   }
-  NSString *key = [NSString stringWithFormat:@"%.1fx%.1f|%p|%d|%d", size.width, size.height,
-                                             (__bridge void *)_picture.image, _selected, _failed];
+  NSString *key = [NSString stringWithFormat:@"%.1fx%.1f|%p|%d|%d|%@|%@", size.width, size.height,
+                                             (__bridge void *)_picture.image, _selected, _failed, _cardTitle, _cardSubtitle];
   if (_rendered != nil && [key isEqualToString:_renderedKey]) {
     return _rendered;
   }
@@ -467,6 +507,10 @@ static CGFloat ENRMUsableWidth(CGFloat proposed)
 
 - (void)drawInSize:(CGSize)size
 {
+  if (self.isCard) {
+    [self drawCardInSize:size];
+    return;
+  }
   CGFloat width = size.width;
   CGFloat pictureHeight = [self pictureHeightForWidth:width];
   CGRect box = CGRectMake(0, 0, width, pictureHeight);
@@ -509,6 +553,89 @@ static CGFloat ENRMUsableWidth(CGFloat proposed)
                   options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
                attributes:[self captionAttributes]
                   context:nil];
+  }
+}
+
+/// Budops fork: a link preview as a compact card - a rounded box with a
+/// hairline, the title on one line and the subtitle under it, the picture as a
+/// square on the right (cropped to fill), or a link mark on a placeholder.
+- (void)drawCardInSize:(CGSize)size
+{
+  CGRect box = CGRectMake(0.5, 0.5, size.width - 1, size.height - 1);
+  UIBezierPath *outline = [UIBezierPath bezierPathWithRoundedRect:box cornerRadius:kENRMCardRadius];
+  [(_style.cardBackgroundColor ?: [RCTUIColor whiteColor]) setFill];
+  [outline fill];
+  outline.lineWidth = 1;
+  [(_style.cardBorderColor ?: [RCTUIColor separatorColor]) setStroke];
+  [outline stroke];
+
+  CGFloat side = kENRMCardThumbnail;
+  CGRect thumb = CGRectMake(size.width - kENRMCardPadding - side, (size.height - side) / 2, side, side);
+  CGContextRef context = UIGraphicsGetCurrentContext();
+  CGContextSaveGState(context);
+  [[UIBezierPath bezierPathWithRoundedRect:thumb cornerRadius:kENRMCardThumbnailRadius] addClip];
+  [(_style.placeholderColor ?: [RCTUIColor lightGrayColor]) setFill];
+  UIRectFill(thumb);
+  if (self.showsPicture) {
+    CGSize natural = _picture.naturalSize;
+    CGFloat scale = MAX(side / MAX(natural.width, 1), side / MAX(natural.height, 1));
+    CGSize filled = CGSizeMake(natural.width * scale, natural.height * scale);
+    [_picture.image drawInRect:CGRectMake(CGRectGetMidX(thumb) - filled.width / 2, CGRectGetMidY(thumb) - filled.height / 2,
+                                          filled.width, filled.height)];
+  } else {
+    RCTUIColor *color = _style.labelColor ?: [RCTUIColor darkGrayColor];
+    UIImageSymbolConfiguration *configuration =
+        [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightRegular];
+    RCTUIImage *symbol = [[RCTUIImage systemImageNamed:@"link" withConfiguration:configuration]
+        imageWithTintColor:color
+             renderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (symbol != nil) {
+      CGSize s = symbol.size;
+      [symbol drawInRect:CGRectMake(CGRectGetMidX(thumb) - s.width / 2, CGRectGetMidY(thumb) - s.height / 2, s.width, s.height)
+               blendMode:kCGBlendModeNormal
+                   alpha:0.7];
+    }
+  }
+  CGContextRestoreGState(context);
+
+  CGFloat left = 12;
+  CGFloat textWidth = MAX(0, CGRectGetMinX(thumb) - 12 - left);
+  NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
+  paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
+  UIFont *titleFont = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+  UIFont *subtitleFont = [UIFont systemFontOfSize:13];
+  NSDictionary *titleAttributes = @{
+    NSFontAttributeName : titleFont,
+    NSForegroundColorAttributeName : _style.cardTitleColor ?: [RCTUIColor labelColor],
+    NSParagraphStyleAttributeName : paragraph,
+  };
+  NSDictionary *subtitleAttributes = @{
+    NSFontAttributeName : subtitleFont,
+    NSForegroundColorAttributeName : _style.captionColor ?: [RCTUIColor secondaryLabelColor],
+    NSParagraphStyleAttributeName : paragraph,
+  };
+  BOOL hasSubtitle = _cardSubtitle.length > 0;
+  CGFloat titleHeight = ceil(titleFont.lineHeight);
+  CGFloat subtitleHeight = hasSubtitle ? ceil(subtitleFont.lineHeight) + 2 : 0;
+  CGFloat top = (size.height - titleHeight - subtitleHeight) / 2;
+  [_cardTitle drawWithRect:CGRectMake(left, top, textWidth, titleHeight)
+                   options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
+                attributes:titleAttributes
+                   context:nil];
+  if (hasSubtitle) {
+    [_cardSubtitle drawWithRect:CGRectMake(left, top + titleHeight + 2, textWidth, subtitleHeight)
+                        options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
+                     attributes:subtitleAttributes
+                        context:nil];
+  }
+
+  if (_selected) {
+    CGFloat inset = kENRMSelectedBorderWidth / 2;
+    UIBezierPath *border = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(CGRectMake(0, 0, size.width, size.height), inset, inset)
+                                                      cornerRadius:kENRMCardRadius - inset];
+    border.lineWidth = kENRMSelectedBorderWidth;
+    [(_style.selectedBorderColor ?: [RCTUIColor systemBlueColor]) setStroke];
+    [border stroke];
   }
 }
 
@@ -576,6 +703,9 @@ static CGFloat ENRMUsableWidth(CGFloat proposed)
 
 - (NSString *)spokenDescription
 {
+  if (self.isCard) {
+    return _cardSubtitle.length > 0 ? [NSString stringWithFormat:@"%@, %@", _cardTitle, _cardSubtitle] : _cardTitle;
+  }
   NSString *alt = [_alt stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
   NSMutableArray<NSString *> *parts = [NSMutableArray array];
   if (alt.length > 0) {

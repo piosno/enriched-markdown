@@ -52,6 +52,12 @@ function imageStyleVariables(
       style?.selectedBorderColor,
       d.selectedBorderColor
     ),
+    '--enrm-card-background': color(
+      style?.cardBackgroundColor,
+      d.cardBackgroundColor
+    ),
+    '--enrm-card-border': color(style?.cardBorderColor, d.cardBorderColor),
+    '--enrm-card-title': color(style?.cardTitleColor, d.cardTitleColor),
   };
 }
 import { ImportQueue } from './web/input/editing/ImportQueue';

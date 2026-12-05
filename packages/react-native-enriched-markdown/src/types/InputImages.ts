@@ -15,6 +15,19 @@ export interface InputImageSource {
   label?: string;
   /** Width / height, when known before the picture loads. */
   aspectRatio?: number;
+  /**
+   * Budops fork: draw the image as a compact card (a link preview, as in Apple
+   * Notes) instead of a picture as wide as the line: `title` on one line, the
+   * `subtitle` (a domain) under it and `uri` as a small square thumbnail on the
+   * right; without `uri` the square shows a link mark. The alt caption and the
+   * status label are not drawn on a card.
+   */
+  card?: InputImageCard;
+}
+
+export interface InputImageCard {
+  title: string;
+  subtitle?: string;
 }
 
 export type InputImageSources = Readonly<Record<string, InputImageSource>>;
@@ -36,6 +49,12 @@ export interface InputImageStyle {
   captionFontSize?: number;
   /** Outline of a selected image. */
   selectedBorderColor?: ColorValue;
+  /** Budops fork: background of a card (`InputImageSource.card`). */
+  cardBackgroundColor?: ColorValue;
+  /** Budops fork: hairline around a card. */
+  cardBorderColor?: ColorValue;
+  /** Budops fork: a card's title; its subtitle takes `captionColor`. */
+  cardTitleColor?: ColorValue;
 }
 
 /** A tap or click on a block image; the input selects the image first. */
@@ -69,7 +88,13 @@ export const INPUT_IMAGE_STYLE_DEFAULTS = {
   captionColor: '#6B7280',
   captionFontSize: 13,
   selectedBorderColor: '#2563EB',
+  cardBackgroundColor: '#FFFFFF',
+  cardBorderColor: '#D1D5DB',
+  cardTitleColor: '#111827',
 } as const;
+
+/** Budops fork: the height of a card, its thumbnail side and its padding, in points. */
+export const INPUT_IMAGE_CARD = { height: 64, thumbnail: 48, padding: 8 } as const;
 
 /** The object replacement character a block image occupies in the plain text. */
 export const IMAGE_CHARACTER = '￼';
